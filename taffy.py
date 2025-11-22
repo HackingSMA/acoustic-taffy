@@ -258,6 +258,97 @@ def compute_normalization_db(audio: np.ndarray, target_dbfs: float) -> float:
     return target_dbfs - current_dbfs
 
 
+def normalize_audio(audio: np.ndarray, target_dbfs: float, logger: logging.Logger) -> np.ndarray:
+    """
+    Normalize audio to target dBFS level.
+
+    Args:
+        audio: Audio data as numpy array (samples, 2)
+        target_dbfs: Target level in dBFS (e.g., -6.0)
+        logger: Logger instance
+
+    Returns:
+        Normalized audio as numpy array
+    """
+    gain_db = compute_normalization_db(audio, target_dbfs)
+    gain_linear = 10 ** (gain_db / 20)
+
+    normalized = audio * gain_linear
+    logger.info(f"  Applied normalization: {gain_db:+.2f} dB (target: {target_dbfs} dBFS)")
+
+    return normalized.astype(np.float32)
+
+
+def write_wav(filepath: str, audio: np.ndarray, sample_rate: int, logger: logging.Logger) -> None:
+    """
+    Write audio to a WAV file (32-bit float stereo).
+
+    Args:
+        filepath: Output file path
+        audio: Audio data as numpy array (samples, 2)
+        sample_rate: Sample rate in Hz
+        logger: Logger instance
+    """
+    sf.write(filepath, audio, sample_rate, subtype="FLOAT")
+    logger.info(f"  Wrote: {filepath} ({len(audio)} samples, {len(audio) / sample_rate:.3f}s)")
+
+
+def mono_sum(audio: np.ndarray) -> np.ndarray:
+    """
+    Convert stereo audio to mono by summing channels.
+
+    Args:
+        audio: Stereo audio (samples, 2)
+
+    Returns:
+        Mono audio (samples,)
+    """
+    if audio.ndim == 1:
+        return audio
+    return np.sum(audio, axis=1)
+
+
+def measure_delay(
+    reference: np.ndarray,
+    recorded: np.ndarray,
+    max_delay_samples: int,
+    sample_rate: int,
+    logger: logging.Logger,
+) -> int:
+    """
+    Measure the delay between reference and recorded audio using cross-correlation.
+
+    Args:
+        reference: Original audio (samples, 2)
+        recorded: Recorded audio (samples, 2)
+        max_delay_samples: Maximum delay to search within
+        sample_rate: Sample rate in Hz
+        logger: Logger instance
+
+    Returns:
+        Delay in samples
+    """
+    from scipy import signal
+
+    # Convert to mono
+    ref_mono = mono_sum(reference)
+    rec_mono = mono_sum(recorded)
+
+    # Only search within max_delay window of the recording
+    # This prevents false matches from repeating patterns
+    search_window = rec_mono[: max_delay_samples + len(ref_mono)]
+
+    # Cross-correlate
+    correlation = signal.correlate(search_window, ref_mono, mode="valid")
+
+    # Find peak
+    delay = np.argmax(correlation)
+
+    logger.info(f"  Measured delay: {delay} samples ({delay / sample_rate:.4f}s)")
+
+    return delay
+
+
 def play_and_record(
     audio: np.ndarray,
     record_duration_samples: int,
@@ -442,15 +533,162 @@ def main() -> None:
             sys.exit(1)
 
         audio = load_audio(args.input, args.sample_rate, logger)
-        logger.info(f"Loaded input file: {len(audio)} samples ({len(audio) / args.sample_rate:.3f}s)")
+        original_length = len(audio)
+        logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
 
-        # TODO: Normalize and write as 0.wav (Phase 4 & 5)
-        logger.info("Normalization and file writing not yet implemented")
+        # Normalize and write as 0.wav
+        audio = normalize_audio(audio, args.normalize, logger)
+        zero_path = os.path.join(args.output_dir, "0.wav")
+        write_wav(zero_path, audio, args.sample_rate, logger)
+
+        current_file = 0
     else:
         # Resume from existing files
-        last_file = existing_files[-1]
-        logger.info(f"Resuming from file {last_file}.wav")
-        # TODO: Load 0.wav and continue iteration loop (Phase 7)
+        current_file = existing_files[-1]
+        logger.info(f"Resuming from file {current_file}.wav")
+
+        # Load 0.wav to get original length
+        zero_path = os.path.join(args.output_dir, "0.wav")
+        zero_audio = load_audio(zero_path, args.sample_rate, logger)
+        original_length = len(zero_audio)
+        logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
+
+    # Calculate timing parameters
+    max_delay_samples = int(args.max_delay * args.sample_rate)
+    tail_samples = int(args.tail * args.sample_rate)
+    target_length = original_length + tail_samples
+
+    # Delay handling for resume
+    delay = None
+    if current_file >= 1:
+        # We have at least 1.wav, so we can measure delay from 0.wav and 1.wav
+        logger.info("Re-measuring delay from existing files...")
+        zero_path = os.path.join(args.output_dir, "0.wav")
+        one_path = os.path.join(args.output_dir, "1.wav")
+        zero_audio, _ = sf.read(zero_path, dtype="float32")
+        one_audio, _ = sf.read(one_path, dtype="float32")
+
+        # 1.wav is already trimmed, so we need to use cross-correlation differently
+        # The delay can be inferred from the length difference
+        # 1.wav length = original_length + tail
+        # We can verify by checking file lengths match expectations
+        expected_length = original_length + tail_samples
+        if len(one_audio) == expected_length:
+            # Files are aligned, we need to re-record to get actual delay
+            # For simplicity, we'll measure delay on next iteration if resuming at file 1
+            # For file 2+, the delay was already used, so we estimate from file structure
+            # Actually, we need the delay to know how long to record
+            # Best approach: store delay in a metadata file, or re-measure each time
+            # For now, re-measure by doing a test play/record
+            logger.info("  Performing test recording to measure delay...")
+            test_record_duration = max_delay_samples + original_length + tail_samples
+            test_recorded = play_and_record(
+                zero_audio,
+                test_record_duration,
+                args.sample_rate,
+                args.buffer_size,
+                device_index,
+                logger,
+            )
+            delay = measure_delay(
+                zero_audio,
+                test_recorded,
+                max_delay_samples,
+                args.sample_rate,
+                logger,
+            )
+            if delay > max_delay_samples:
+                logger.error(
+                    f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
+                    f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
+                )
+                sys.exit(1)
+        else:
+            logger.error(f"1.wav has unexpected length: {len(one_audio)} (expected {expected_length})")
+            sys.exit(1)
+
+    # Check if we've already reached the target
+    if current_file >= args.iterations:
+        logger.info(f"Already at iteration {current_file}, target is {args.iterations}")
+        logger.info("Acoustic Taffy finished")
+        return
+
+    # Main iteration loop
+    logger.info(f"Starting iteration loop: {current_file + 1} to {args.iterations}")
+
+    try:
+        for iteration in range(current_file + 1, args.iterations + 1):
+            logger.info(f"Iteration {iteration}/{args.iterations}")
+
+            # Load the most recent file
+            prev_path = os.path.join(args.output_dir, f"{iteration - 1}.wav")
+            audio = load_audio(prev_path, args.sample_rate, logger)
+
+            # Normalize before playing
+            audio = normalize_audio(audio, args.normalize, logger)
+
+            # Determine recording duration
+            if iteration == 1:
+                # First iteration: use max_delay for recording (delay not yet known)
+                record_duration = max_delay_samples + original_length + tail_samples
+            else:
+                # Subsequent iterations: use measured delay
+                record_duration = delay + original_length + tail_samples
+
+            # Play and record
+            logger.info(f"  Recording {record_duration} samples ({record_duration / args.sample_rate:.3f}s)...")
+            recorded = play_and_record(
+                audio,
+                record_duration,
+                args.sample_rate,
+                args.buffer_size,
+                device_index,
+                logger,
+            )
+
+            # Process the recording
+            if iteration == 1:
+                # Measure delay using cross-correlation with 0.wav
+                zero_path = os.path.join(args.output_dir, "0.wav")
+                zero_audio, _ = sf.read(zero_path, dtype="float32")
+
+                delay = measure_delay(
+                    zero_audio,
+                    recorded,
+                    max_delay_samples,
+                    args.sample_rate,
+                    logger,
+                )
+
+                # Validate delay
+                if delay > max_delay_samples:
+                    logger.error(
+                        f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
+                        f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
+                    )
+                    sys.exit(1)
+
+            # Trim the delay from the beginning
+            trimmed = recorded[delay:]
+
+            # Ensure correct length (original_length + tail)
+            if len(trimmed) > target_length:
+                trimmed = trimmed[:target_length]
+            elif len(trimmed) < target_length:
+                # Pad with zeros if needed (shouldn't happen normally)
+                padding = np.zeros((target_length - len(trimmed), 2), dtype=np.float32)
+                trimmed = np.vstack([trimmed, padding])
+                logger.warning(f"  Recording was short, padded with {len(padding)} samples of silence")
+
+            # Write the output file
+            out_path = os.path.join(args.output_dir, f"{iteration}.wav")
+            write_wav(out_path, trimmed, args.sample_rate, logger)
+
+            logger.info("")
+
+    except KeyboardInterrupt:
+        logger.info("")
+        logger.info("Interrupted by user")
 
     logger.info("Acoustic Taffy finished")
 
