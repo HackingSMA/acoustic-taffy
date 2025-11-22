@@ -7,9 +7,10 @@ import argparse
 import logging
 import os
 import sys
-from datetime import datetime
+from typing import Optional
 
 import numpy as np
+import sounddevice as sd
 import soundfile as sf
 
 
@@ -96,6 +97,111 @@ def find_wav_files(output_dir: str) -> list[int]:
     return sorted(numbers)
 
 
+def resolve_device(device_arg: Optional[str], logger: logging.Logger) -> Optional[int]:
+    """
+    Resolve device argument to a device index.
+
+    Args:
+        device_arg: Device index (as string), device name substring, or None for default
+        logger: Logger instance
+
+    Returns:
+        Device index or None for system default
+    """
+    if device_arg is None:
+        default_device = sd.default.device
+        if isinstance(default_device, tuple):
+            # default.device returns (input, output) tuple
+            default_device = default_device[0]
+        logger.info(f"Using default audio device: {default_device}")
+        return None
+
+    # Try to parse as integer index
+    try:
+        device_index = int(device_arg)
+        devices = sd.query_devices()
+        if device_index < 0 or device_index >= len(devices):
+            logger.error(f"Device index {device_index} out of range (0-{len(devices) - 1})")
+            sys.exit(1)
+        logger.info(f"Using device index {device_index}: {devices[device_index]['name']}")
+        return device_index
+    except ValueError:
+        pass
+
+    # Try to find by name substring
+    devices = sd.query_devices()
+    matches = []
+    for i, dev in enumerate(devices):
+        if device_arg.lower() in dev["name"].lower():
+            matches.append((i, dev))
+
+    if len(matches) == 0:
+        logger.error(f"No device found matching '{device_arg}'")
+        logger.error("Available devices:")
+        for i, dev in enumerate(devices):
+            logger.error(f"  {i}: {dev['name']}")
+        sys.exit(1)
+    elif len(matches) > 1:
+        logger.error(f"Multiple devices match '{device_arg}':")
+        for i, dev in matches:
+            logger.error(f"  {i}: {dev['name']}")
+        logger.error("Please be more specific or use the device index")
+        sys.exit(1)
+
+    device_index, device_info = matches[0]
+    logger.info(f"Using device {device_index}: {device_info['name']}")
+    return device_index
+
+
+def validate_device(device_index: Optional[int], sample_rate: int, logger: logging.Logger) -> None:
+    """
+    Validate that the device supports duplex mode at the requested sample rate.
+
+    Args:
+        device_index: Device index or None for default
+        sample_rate: Requested sample rate
+        logger: Logger instance
+    """
+    if device_index is None:
+        # Check default input and output devices
+        # sd.default.device can be a tuple, list, or single value
+        default_device = sd.default.device
+        if isinstance(default_device, (tuple, list)):
+            default_input = default_device[0]
+            default_output = default_device[1]
+        else:
+            default_input = default_output = default_device
+
+        if default_input != default_output:
+            logger.warning(
+                f"Default input device ({default_input}) differs from output device ({default_output}). "
+                "For sample-accurate operation, use --device to specify a single duplex device."
+            )
+
+        input_info = sd.query_devices(default_input, kind="input")
+        output_info = sd.query_devices(default_output, kind="output")
+
+        if input_info["max_input_channels"] < 2:
+            logger.warning(f"Default input device has only {input_info['max_input_channels']} input channel(s), need 2")
+        if output_info["max_output_channels"] < 2:
+            logger.warning(f"Default output device has only {output_info['max_output_channels']} output channel(s), need 2")
+    else:
+        device_info = sd.query_devices(device_index)
+
+        if device_info["max_input_channels"] < 2:
+            logger.error(f"Device has only {device_info['max_input_channels']} input channel(s), need 2")
+            sys.exit(1)
+        if device_info["max_output_channels"] < 2:
+            logger.error(f"Device has only {device_info['max_output_channels']} output channel(s), need 2")
+            sys.exit(1)
+
+        logger.info(
+            f"Device validated: {device_info['max_input_channels']} in, "
+            f"{device_info['max_output_channels']} out, "
+            f"default sr: {device_info['default_samplerate']} Hz"
+        )
+
+
 def load_audio(filepath: str, target_sample_rate: int, logger: logging.Logger) -> np.ndarray:
     """
     Load an audio file and convert to 32-bit float stereo at the target sample rate.
@@ -144,10 +250,12 @@ def main() -> None:
 
     # Handle --list-devices
     if args.list_devices:
-        import sounddevice as sd
-
         print(sd.query_devices())
         return
+
+    # Resolve and validate audio device
+    device_index = resolve_device(args.device, logger)
+    validate_device(device_index, args.sample_rate, logger)
 
     # Ensure output directory exists
     ensure_output_dir(args.output_dir, logger)
