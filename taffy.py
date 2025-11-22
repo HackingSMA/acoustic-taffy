@@ -606,6 +606,9 @@ def main() -> None:
         run_export_mode(args, logger)
         return
 
+    # Calculate tail samples (needed for both fresh start and resume)
+    tail_samples = int(args.tail * args.sample_rate)
+
     # Normal operation mode
     if not existing_files:
         # Need to create 0.wav from input
@@ -617,8 +620,15 @@ def main() -> None:
         original_length = len(audio)
         logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
 
-        # Normalize and write as 0.wav
+        # Normalize
         audio = normalize_audio(audio, args.normalize, logger)
+
+        # Append tail silence so 0.wav has same length as other files
+        tail_silence = np.zeros((tail_samples, 2), dtype=np.float32)
+        audio = np.vstack([audio, tail_silence])
+        logger.info(f"  Added {tail_samples} samples ({args.tail}s) tail silence")
+
+        # Write as 0.wav
         zero_path = os.path.join(args.output_dir, "0.wav")
         write_wav(zero_path, audio, args.sample_rate, logger)
 
@@ -628,15 +638,14 @@ def main() -> None:
         current_file = existing_files[-1]
         logger.info(f"Resuming from file {current_file}.wav")
 
-        # Load 0.wav to get original length
+        # Load 0.wav to get original length (subtract tail to get true original)
         zero_path = os.path.join(args.output_dir, "0.wav")
         zero_audio = load_audio(zero_path, args.sample_rate, logger)
-        original_length = len(zero_audio)
+        original_length = len(zero_audio) - tail_samples
         logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
 
     # Calculate timing parameters
     max_delay_samples = int(args.max_delay * args.sample_rate)
-    tail_samples = int(args.tail * args.sample_rate)
     target_length = original_length + tail_samples
 
     # Delay handling for resume

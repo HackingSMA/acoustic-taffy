@@ -60,7 +60,7 @@ The following directories and files are excluded from version control:
   - Allows user to adjust hardware gains to approach unity
   - Press Ctrl+C to exit
 - `--export`: Run in export mode to concatenate iteration files
-  - `--export-output`: Output filename for concatenated audio (default: `output.wav`)
+  - `--export-output`: Output filename for concatenated audio (default: `export.wav`)
   - `--export-order`: Order of concatenation, `forward` or `reverse` (default: `forward`)
   - `--export-pause`: Silent interval between files in seconds (default: `0.1`)
   - `--export-skip`: Use every nth file (default: `1` - use all files)
@@ -70,7 +70,7 @@ The following directories and files are excluded from version control:
 
 - 32-bit floating point stereo WAV files
 - Sequential numbering: `0.wav`, `1.wav`, `2.wav`, etc.
-- All files (after 0.wav) will be the same length, aligned sample-accurately
+- All files have the same length (`original_length + tail`), aligned sample-accurately
 
 ### Process Flow
 
@@ -113,12 +113,13 @@ This mode allows users to create a single audio file that documents the transfor
    - Load input file (any format/sample rate/channel count)
    - Convert to 32-bit float stereo at target sample rate if needed
    - Normalize to specified dBFS level (print gain/attenuation applied)
-   - Write as `0.wav`
-   - Measure and print original file length in samples and seconds
+   - Append `tail` seconds of silence
+   - Write as `0.wav` (length: `original_length + tail`)
+   - Print original file length in samples and seconds
 5. If directory contains files:
    - Ignore input file
    - Find the highest numbered .wav file in sequence
-   - Load and measure `0.wav` length (print values)
+   - Load `0.wav` and derive original length (file length minus tail)
 
 **Note on measurements**: All timing parameters (original length, delay) are always measured fresh, never cached. This ensures deterministic behavior across runs.
 
@@ -137,7 +138,7 @@ This mode allows users to create a single audio file that documents the transfor
      - Trim first `delay` samples from recording
    - For files `2.wav` onwards:
      - Trim first `delay` samples from recording
-   - Result: all files `1.wav` through `n.wav` have length `original_length + tail`
+   - Result: all files have length `original_length + tail`
 5. Write to output directory with incremented number
 
 **Delay Measurement (occurs once, after recording 1.wav)**
@@ -157,7 +158,7 @@ This mode allows users to create a single audio file that documents the transfor
 - Script can be interrupted and restarted
 - On restart, detects last file number and continues from there
 - Can be reinvoked with higher iteration count to extend sequence
-- Delay measurement persists (only done once during initial run)
+- On resume, delay is re-measured via a test play/record cycle
 
 ### Technical Components
 
