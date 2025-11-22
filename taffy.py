@@ -437,6 +437,9 @@ def run_setup_mode(
     audio = load_audio(args.input, args.sample_rate, logger)
     input_length = len(audio)
 
+    # Normalize the input audio (same as normal operation mode)
+    audio = normalize_audio(audio, args.normalize, logger)
+
     # Calculate recording duration: max_delay + input_length + tail
     max_delay_samples = int(args.max_delay * args.sample_rate)
     tail_samples = int(args.tail * args.sample_rate)
