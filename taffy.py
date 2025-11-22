@@ -488,6 +488,87 @@ def run_setup_mode(
         logger.info("Setup mode ended by user")
 
 
+def run_export_mode(args: argparse.Namespace, logger: logging.Logger) -> None:
+    """
+    Run export mode: concatenate iteration files into a single audio file.
+
+    Args:
+        args: Parsed command line arguments
+        logger: Logger instance
+    """
+    # Find existing files
+    existing_files = find_wav_files(args.output_dir)
+    if not existing_files:
+        logger.error("No files found in output directory")
+        sys.exit(1)
+
+    # Determine which files to use based on skip parameter
+    skip = args.export_skip
+    if skip < 1:
+        logger.error("--export-skip must be >= 1")
+        sys.exit(1)
+
+    # Build list of file numbers to use
+    max_file = existing_files[-1]
+    selected_numbers = [n for n in range(0, max_file + 1, skip) if n in existing_files]
+
+    if not selected_numbers:
+        logger.error("No files match the skip criteria")
+        sys.exit(1)
+
+    # Apply ordering
+    if args.export_order == "reverse":
+        selected_numbers = list(reversed(selected_numbers))
+
+    logger.info(f"Export mode:")
+    logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
+    logger.info(f"  Skip: {skip} (using every {skip}th file)")
+    logger.info(f"  Order: {args.export_order}")
+    logger.info(f"  Files to concatenate: {len(selected_numbers)}")
+    logger.info(f"  Pause between files: {args.export_pause}s")
+
+    # Calculate silence samples
+    pause_samples = int(args.export_pause * args.sample_rate)
+
+    # Load first file to get sample rate and channels
+    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
+    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
+    if first_audio.ndim == 1:
+        first_audio = np.column_stack((first_audio, first_audio))
+
+    # Build the concatenated audio
+    chunks = [first_audio]
+    silence = np.zeros((pause_samples, 2), dtype=np.float32)
+
+    for i, file_num in enumerate(selected_numbers[1:], 1):
+        # Add silence
+        if pause_samples > 0:
+            chunks.append(silence)
+
+        # Load and add file
+        file_path = os.path.join(args.output_dir, f"{file_num}.wav")
+        audio, _ = sf.read(file_path, dtype="float32")
+        if audio.ndim == 1:
+            audio = np.column_stack((audio, audio))
+        chunks.append(audio)
+
+        if (i + 1) % 100 == 0:
+            logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
+
+    # Concatenate all chunks
+    logger.info("  Concatenating...")
+    output_audio = np.vstack(chunks)
+
+    # Write output file
+    output_path = args.export_output
+    sf.write(output_path, output_audio, file_sample_rate, subtype="FLOAT")
+
+    total_duration = len(output_audio) / file_sample_rate
+    logger.info(f"  Wrote: {output_path}")
+    logger.info(f"  Total duration: {total_duration:.2f}s ({total_duration / 60:.2f} minutes)")
+    logger.info(f"  Files used: {len(selected_numbers)}")
+
+
 def main() -> None:
     args = parse_args()
 
@@ -522,7 +603,7 @@ def main() -> None:
         return
 
     if args.export:
-        logger.info("Export mode not yet implemented")
+        run_export_mode(args, logger)
         return
 
     # Normal operation mode
