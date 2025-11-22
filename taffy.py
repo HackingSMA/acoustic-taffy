@@ -239,6 +239,164 @@ def load_audio(filepath: str, target_sample_rate: int, logger: logging.Logger) -
     return data
 
 
+def compute_normalization_db(audio: np.ndarray, target_dbfs: float) -> float:
+    """
+    Compute the gain in dB needed to normalize audio to target dBFS.
+
+    Args:
+        audio: Audio data as numpy array
+        target_dbfs: Target level in dBFS (e.g., -6.0)
+
+    Returns:
+        Gain in dB (positive = boost, negative = attenuate)
+    """
+    peak = np.max(np.abs(audio))
+    if peak == 0:
+        return 0.0
+
+    current_dbfs = 20 * np.log10(peak)
+    return target_dbfs - current_dbfs
+
+
+def play_and_record(
+    audio: np.ndarray,
+    record_duration_samples: int,
+    sample_rate: int,
+    buffer_size: int,
+    device_index: Optional[int],
+    logger: logging.Logger,
+) -> np.ndarray:
+    """
+    Play audio while simultaneously recording.
+
+    Args:
+        audio: Audio to play (samples, 2)
+        record_duration_samples: Number of samples to record
+        sample_rate: Sample rate in Hz
+        buffer_size: Buffer size in samples
+        device_index: Audio device index or None for default
+        logger: Logger instance
+
+    Returns:
+        Recorded audio as numpy array (samples, 2)
+    """
+    # Prepare output buffer (pad with zeros if recording is longer than playback)
+    output_samples = max(len(audio), record_duration_samples)
+    output_buffer = np.zeros((output_samples, 2), dtype=np.float32)
+    output_buffer[: len(audio)] = audio
+
+    # Prepare input buffer
+    recorded = np.zeros((record_duration_samples, 2), dtype=np.float32)
+
+    # Track position for callback
+    state = {"play_pos": 0, "rec_pos": 0}
+
+    def callback(indata, outdata, frames, time_info, status):
+        if status:
+            logger.warning(f"Audio callback status: {status}")
+
+        # Play
+        play_end = min(state["play_pos"] + frames, len(output_buffer))
+        frames_to_play = play_end - state["play_pos"]
+        outdata[:frames_to_play] = output_buffer[state["play_pos"] : play_end]
+        outdata[frames_to_play:] = 0  # Silence after audio ends
+        state["play_pos"] = play_end
+
+        # Record
+        rec_end = min(state["rec_pos"] + frames, len(recorded))
+        frames_to_record = rec_end - state["rec_pos"]
+        recorded[state["rec_pos"] : rec_end] = indata[:frames_to_record]
+        state["rec_pos"] = rec_end
+
+    # Run duplex stream
+    with sd.Stream(
+        samplerate=sample_rate,
+        blocksize=buffer_size,
+        device=device_index,
+        channels=2,
+        dtype="float32",
+        callback=callback,
+    ):
+        # Calculate duration and wait
+        duration_seconds = record_duration_samples / sample_rate
+        sd.sleep(int(duration_seconds * 1000) + 100)  # Add small buffer
+
+    return recorded
+
+
+def run_setup_mode(
+    args: argparse.Namespace,
+    device_index: Optional[int],
+    logger: logging.Logger,
+) -> None:
+    """
+    Run setup mode: repeatedly play and record to help calibrate gain levels.
+
+    Args:
+        args: Parsed command line arguments
+        device_index: Audio device index or None for default
+        logger: Logger instance
+    """
+    # Load input file
+    if not os.path.exists(args.input):
+        logger.error(f"Input file not found: {args.input}")
+        sys.exit(1)
+
+    audio = load_audio(args.input, args.sample_rate, logger)
+    input_length = len(audio)
+
+    # Calculate recording duration: max_delay + input_length + tail
+    max_delay_samples = int(args.max_delay * args.sample_rate)
+    tail_samples = int(args.tail * args.sample_rate)
+    record_duration = max_delay_samples + input_length + tail_samples
+
+    logger.info(f"Setup mode: Press Ctrl+C to exit")
+    logger.info(f"  Input length: {input_length} samples ({input_length / args.sample_rate:.3f}s)")
+    logger.info(f"  Recording duration: {record_duration} samples ({record_duration / args.sample_rate:.3f}s)")
+    logger.info(f"  Target level: {args.normalize} dBFS")
+    logger.info("")
+
+    iteration = 0
+    try:
+        while True:
+            iteration += 1
+            logger.info(f"Setup iteration {iteration}...")
+
+            # Play and record
+            recorded = play_and_record(
+                audio,
+                record_duration,
+                args.sample_rate,
+                args.buffer_size,
+                device_index,
+                logger,
+            )
+
+            # Compute normalization needed
+            norm_db = compute_normalization_db(recorded, args.normalize)
+            peak = np.max(np.abs(recorded))
+            peak_dbfs = 20 * np.log10(peak) if peak > 0 else float("-inf")
+
+            logger.info(f"  Recorded peak: {peak_dbfs:.1f} dBFS")
+            logger.info(f"  Normalization needed: {norm_db:+.1f} dB to reach {args.normalize} dBFS")
+
+            if abs(norm_db) < 1.0:
+                logger.info("  Status: GOOD - gain is near unity")
+            elif norm_db > 0:
+                logger.info(f"  Status: Recording is quiet - increase input gain or decrease output gain")
+            else:
+                logger.info(f"  Status: Recording is loud - decrease input gain or increase output gain")
+
+            logger.info("")
+
+            # Brief pause before next iteration
+            sd.sleep(500)
+
+    except KeyboardInterrupt:
+        logger.info("")
+        logger.info("Setup mode ended by user")
+
+
 def main() -> None:
     args = parse_args()
 
@@ -269,7 +427,7 @@ def main() -> None:
 
     # Handle different modes
     if args.setup:
-        logger.info("Setup mode not yet implemented")
+        run_setup_mode(args, device_index, logger)
         return
 
     if args.export:
