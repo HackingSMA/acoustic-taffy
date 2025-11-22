@@ -60,6 +60,7 @@ def parse_args() -> argparse.Namespace:
 
     # Mode flags
     parser.add_argument("--setup", action="store_true", help="Run in setup mode to test and adjust gain levels")
+    parser.add_argument("--reset", action="store_true", help="Clear output directory and start fresh")
 
     # Export mode
     parser.add_argument("--export", action="store_true", help="Run in export mode to concatenate iteration files")
@@ -589,6 +590,16 @@ def main() -> None:
 
     # Ensure output directory exists
     ensure_output_dir(args.output_dir, logger)
+
+    # Handle --reset: clear output directory
+    if args.reset:
+        existing = find_wav_files(args.output_dir)
+        if existing:
+            logger.info(f"Resetting: removing {len(existing)} files from output directory...")
+            for num in existing:
+                filepath = os.path.join(args.output_dir, f"{num}.wav")
+                os.remove(filepath)
+            logger.info("Output directory cleared")
 
     # Find existing files
     existing_files = find_wav_files(args.output_dir)
