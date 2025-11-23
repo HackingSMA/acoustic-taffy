@@ -12,6 +12,7 @@ from typing import Optional
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
+from scipy import signal
 
 
 def setup_logging(output_dir: str) -> logging.Logger:
@@ -336,8 +337,6 @@ def measure_delay(
     Returns:
         Delay in samples
     """
-    from scipy import signal
-
     # Convert to mono
     ref_mono = mono_sum(reference)
     rec_mono = mono_sum(recorded)
