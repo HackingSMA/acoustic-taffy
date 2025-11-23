@@ -725,12 +725,9 @@ def main() -> None:
         for iteration in range(current_file + 1, args.iterations + 1):
             logger.info(f"Iteration {iteration}/{args.iterations}")
 
-            # Load the most recent file
+            # Load the most recent file (already normalized from previous iteration)
             prev_path = os.path.join(args.output_dir, f"{iteration - 1}.wav")
             audio = load_audio(prev_path, args.sample_rate, logger)
-
-            # Normalize before playing
-            audio = normalize_audio(audio, args.normalize, logger)
 
             # Determine recording duration
             if iteration == 1:
@@ -784,6 +781,9 @@ def main() -> None:
                 padding = np.zeros((target_length - len(trimmed), 2), dtype=np.float32)
                 trimmed = np.vstack([trimmed, padding])
                 logger.warning(f"  Recording was short, padded with {len(padding)} samples of silence")
+
+            # Normalize before writing
+            trimmed = normalize_audio(trimmed, args.normalize, logger)
 
             # Write the output file
             out_path = os.path.join(args.output_dir, f"{iteration}.wav")
