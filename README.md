@@ -6,6 +6,8 @@ Acoustic Taffy is an audio process that uses physical space as a transformation 
 
 The entire playback chain (digital to analog conversion, speakers, air, room acoustics, microphone, and analog to digital conversion) acts as a filter that subtly colors the sound. Over many iterations, these small changes accumulate, amplifying resonances and artifacts and gradually reshaping the source into something new.
 
+This iterative transformation process is conceptually related to Alvin Lucier's 1969 composition [*I Am Sitting in a Room*](https://en.wikipedia.org/wiki/I_Am_Sitting_in_a_Room), which similarly reveals how a room's acoustics imprint themselves onto sound through repeated playback and re-recording.
+
 ## How It Works
 
 1. **Play** audio through speakers while **recording** with a microphone
