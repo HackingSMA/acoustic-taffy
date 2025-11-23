@@ -17,10 +17,14 @@ source "$VENV_DIR/bin/activate"
 echo "Upgrading pip..."
 pip install --upgrade pip
 
-# Install dependencies
-echo "Installing dependencies..."
-pip install sounddevice numpy scipy soundfile matplotlib
+# Install package in editable mode
+echo "Installing acoustic-taffy..."
+pip install -e .
 
 echo ""
 echo "Setup complete. Activate the virtual environment with:"
 echo "  source venv/bin/activate"
+echo ""
+echo "Run with:"
+echo "  python -m taffy --help"
+echo "  taffy --help"

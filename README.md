@@ -30,7 +30,7 @@ source venv/bin/activate
 ### List Available Audio Devices
 
 ```bash
-python taffy.py --list-devices
+taffy --list-devices
 ```
 
 ### Setup Mode (Calibration)
@@ -38,7 +38,7 @@ python taffy.py --list-devices
 Before running iterations, use setup mode to calibrate your hardware gain levels:
 
 ```bash
-python taffy.py --setup --input your_audio.wav
+taffy --setup --input your_audio.wav
 ```
 
 This repeatedly plays and records your audio, displaying the normalization required each cycle. Adjust your hardware input/output gains until the normalization value approaches 0 dB (unity gain).
@@ -49,16 +49,16 @@ Press Ctrl+C to exit setup mode.
 
 ```bash
 # Basic usage with defaults (1000 iterations)
-python taffy.py --input your_audio.wav
+taffy --input your_audio.wav
 
 # Specify number of iterations and output directory
-python taffy.py --input your_audio.wav --iterations 500 --output-dir my_output/
+taffy --input your_audio.wav --iterations 500 --output-dir my_output/
 
 # Use a specific audio device
-python taffy.py --input your_audio.wav --device "USB Audio"
+taffy --input your_audio.wav --device "USB Audio"
 ```
 
-The script can be interrupted with Ctrl+C and resumed later—it will continue from the last completed iteration.
+The script can be interrupted with Ctrl+C and resumed later. It will continue from the last completed iteration.
 
 ### Export Mode
 
@@ -66,22 +66,22 @@ After running iterations, create a single audio file that documents the transfor
 
 ```bash
 # Export all iterations
-python taffy.py --export
+taffy --export
 
 # Export every 10th iteration
-python taffy.py --export --export-skip 10
+taffy --export --export-skip 10
 
 # Export in reverse order with 0.5s pause between files
-python taffy.py --export --export-order reverse --export-pause 0.5
+taffy --export --export-order reverse --export-pause 0.5
 
 # Custom output filename
-python taffy.py --export --export-output transformation.wav
+taffy --export --export-output transformation.wav
 ```
 
 ### Reset and Start Fresh
 
 ```bash
-python taffy.py --reset --input your_audio.wav
+taffy --reset --input your_audio.wav
 ```
 
 ## Command Line Options
