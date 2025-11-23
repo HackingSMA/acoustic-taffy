@@ -2,9 +2,9 @@
 
 ## Overview
 
-Acoustic Taffy is an iterative audio transformation process that uses physical space as a transformation function. The system plays an audio file through speakers, records it back through a microphone, and repeats this process hundreds or thousands of times. Like folding taffy, each iteration applies the same simple transformation, but the cumulative effect creates something unrecognizable from the original.
+Acoustic Taffy is an audio process that uses physical space as a transformation function. The system plays an audio file through speakers, records it through a microphone, and feeds that recording into the next pass. Like folding taffy, the same simple operation is repeated until the result is completely transformed.
 
-The physical round-trip through digital-to-analog conversion, speakers, air, room acoustics, microphone, and analog-to-digital conversion acts as a filter that subtly colors the audio. Repeated iteration amplifies room resonances, introduces artifacts, and gradually transforms the source material into something entirely new.
+The entire playback chain (digital to analog conversion, speakers, air, room acoustics, microphone, and analog to digital conversion) acts as a filter that subtly colors the sound. Over many iterations, these small changes accumulate, amplifying resonances and artifacts and gradually reshaping the source into something new.
 
 ## How It Works
 
@@ -12,7 +12,7 @@ The physical round-trip through digital-to-analog conversion, speakers, air, roo
 2. **Normalize** the recorded audio to a consistent level
 3. **Repeat** using the recorded audio as input
 
-Each iteration imprints the characteristics of your physical space (room resonances, speaker coloration, microphone response) onto the audio. Over hundreds of iterations, these subtle colorations compound into dramatic transformations.
+Each iteration imprints the characteristics of your physical space (room resonances, speaker coloration, microphone response) onto the audio. Over many iterations, these subtle colorations compound into dramatic transformations.
 
 ## Installation
 
@@ -103,19 +103,6 @@ python taffy.py --reset --input your_audio.wav
 | `--export-order` | `forward` | Order: `forward` or `reverse` |
 | `--export-pause` | `0.1` | Silence between files in seconds |
 | `--export-skip` | `1` | Use every nth file |
-
-## Hardware Recommendations
-
-- **Use the same device for input and output** — this ensures a shared clock for sample-accurate synchronization
-- **USB audio interfaces** are recommended, especially for Raspberry Pi deployments
-- Built-in audio is acceptable for testing but may have lower quality
-- The device must support **duplex mode** (simultaneous input and output)
-
-For Raspberry Pi or unattended operation:
-- Raspberry Pi 3B+ or newer
-- Dedicated USB audio interface
-- Adequate power supply to prevent USB audio dropouts
-- Consider increasing `--buffer-size` for stability
 
 ## Output Files
 
