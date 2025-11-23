@@ -43,39 +43,67 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
-    # Input/Output
-    parser.add_argument("--input", default="input.wav", help="Input audio file")
-    parser.add_argument("--output-dir", default="output/", help="Output directory")
-    parser.add_argument("--iterations", type=int, default=1000, help="Number of iterations to perform")
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
-    # Audio settings
-    parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
-    parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
-    parser.add_argument("--tail", type=float, default=1.0, help="Tail duration in seconds")
-    parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
-    parser.add_argument("--buffer-size", type=int, default=512, help="Audio buffer size in samples")
-
-    # Device selection
-    parser.add_argument("--device", default=None, help="Audio device index or name")
-    parser.add_argument("--list-devices", action="store_true", help="List available audio devices and exit")
-
-    # Mode flags
-    parser.add_argument("--setup", action="store_true", help="Run in setup mode to test and adjust gain levels")
-    parser.add_argument("--reset", action="store_true", help="Clear output directory and start fresh")
-
-    # Export mode
-    parser.add_argument("--export", action="store_true", help="Run in export mode to concatenate iteration files")
-    parser.add_argument("--export-output", default="export.wav", help="Output filename for concatenated audio")
-    parser.add_argument(
-        "--export-order", choices=["forward", "reverse"], default="forward", help="Order of concatenation"
+    # list-devices command
+    list_devices_parser = subparsers.add_parser(
+        "list-devices",
+        help="List available audio devices",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--export-pause", type=float, default=0.1, help="Silent interval between files in seconds")
-    parser.add_argument("--export-skip", type=int, default=1, help="Use every nth file")
 
-    # Debug mode
-    parser.add_argument("--debug", action="store_true", help="Enable debug mode (writes diagnostic files to debug/)")
+    # setup command
+    setup_parser = subparsers.add_parser(
+        "setup",
+        help="Run in setup mode to test and adjust gain levels",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    setup_parser.add_argument("--input", default="input.wav", help="Input audio file")
+    setup_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
+    setup_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
+    setup_parser.add_argument("--tail", type=float, default=1.0, help="Tail duration in seconds")
+    setup_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
+    setup_parser.add_argument("--buffer-size", type=int, default=512, help="Audio buffer size in samples")
+    setup_parser.add_argument("--device", default=None, help="Audio device index or name")
 
-    return parser.parse_args()
+    # capture command
+    capture_parser = subparsers.add_parser(
+        "capture",
+        help="Run the main iteration loop",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    capture_parser.add_argument("--input", default="input.wav", help="Input audio file")
+    capture_parser.add_argument("--output-dir", default="output/", help="Output directory")
+    capture_parser.add_argument("--iterations", type=int, default=1000, help="Number of iterations to perform")
+    capture_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
+    capture_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
+    capture_parser.add_argument("--tail", type=float, default=1.0, help="Tail duration in seconds")
+    capture_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
+    capture_parser.add_argument("--buffer-size", type=int, default=512, help="Audio buffer size in samples")
+    capture_parser.add_argument("--device", default=None, help="Audio device index or name")
+    capture_parser.add_argument("--reset", action="store_true", help="Clear output directory and start fresh")
+    capture_parser.add_argument("--debug", action="store_true", help="Enable debug mode (writes diagnostic files to debug/)")
+
+    # export command
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Concatenate iteration files into a single audio file",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    export_parser.add_argument("--output-dir", default="output/", help="Output directory containing iteration files")
+    export_parser.add_argument("--output", default="export.wav", help="Output filename for concatenated audio")
+    export_parser.add_argument("--order", choices=["forward", "reverse"], default="forward", help="Order of concatenation")
+    export_parser.add_argument("--pause", type=float, default=0.1, help="Silent interval between files in seconds")
+    export_parser.add_argument("--skip", type=int, default=1, help="Use every nth file")
+
+    args = parser.parse_args()
+
+    # Show help if no command provided
+    if args.command is None:
+        parser.print_help()
+        sys.exit(0)
+
+    return args
 
 
 def ensure_output_dir(path: str, logger: logging.Logger) -> None:
@@ -453,19 +481,21 @@ def play_and_record(
     return recorded
 
 
-def run_setup_mode(
-    args: argparse.Namespace,
-    device_index: Optional[int],
-    logger: logging.Logger,
-) -> None:
-    """
-    Run setup mode: repeatedly play and record to help calibrate gain levels.
+def cmd_list_devices(args: argparse.Namespace) -> None:
+    """Handle the list-devices command."""
+    print(sd.query_devices())
 
-    Args:
-        args: Parsed command line arguments
-        device_index: Audio device index or None for default
-        logger: Logger instance
-    """
+
+def cmd_setup(args: argparse.Namespace) -> None:
+    """Handle the setup command."""
+    logger = setup_logging(".")
+    logger.info("=" * 60)
+    logger.info("Acoustic Taffy - Setup Mode")
+
+    # Resolve and validate audio device
+    device_index = resolve_device(args.device, logger)
+    validate_device(device_index, args.sample_rate, logger)
+
     # Load input file
     if not os.path.exists(args.input):
         logger.error(f"Input file not found: {args.input}")
@@ -474,7 +504,7 @@ def run_setup_mode(
     audio = load_audio(args.input, args.sample_rate, logger)
     input_length = len(audio)
 
-    # Normalize the input audio (same as normal operation mode)
+    # Normalize the input audio (same as capture mode)
     audio = normalize_audio(audio, args.normalize, logger)
 
     # Calculate recording duration: max_delay + input_length + tail
@@ -529,101 +559,12 @@ def run_setup_mode(
         logger.info("Setup mode ended by user")
 
 
-def run_export_mode(args: argparse.Namespace, logger: logging.Logger) -> None:
-    """
-    Run export mode: concatenate iteration files into a single audio file.
-
-    Args:
-        args: Parsed command line arguments
-        logger: Logger instance
-    """
-    # Find existing files
-    existing_files = find_wav_files(args.output_dir)
-    if not existing_files:
-        logger.error("No files found in output directory")
-        sys.exit(1)
-
-    # Determine which files to use based on skip parameter
-    skip = args.export_skip
-    if skip < 1:
-        logger.error("--export-skip must be >= 1")
-        sys.exit(1)
-
-    # Build list of file numbers to use
-    max_file = existing_files[-1]
-    selected_numbers = [n for n in range(0, max_file + 1, skip) if n in existing_files]
-
-    if not selected_numbers:
-        logger.error("No files match the skip criteria")
-        sys.exit(1)
-
-    # Apply ordering
-    if args.export_order == "reverse":
-        selected_numbers = list(reversed(selected_numbers))
-
-    # Load first file to get sample rate and channels
-    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
-    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
-    if first_audio.ndim == 1:
-        first_audio = np.column_stack((first_audio, first_audio))
-
-    # Calculate silence samples using the file's sample rate
-    pause_samples = int(args.export_pause * file_sample_rate)
-
-    logger.info(f"Export mode:")
-    logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
-    logger.info(f"  Skip: {skip} (using every {skip}th file)")
-    logger.info(f"  Order: {args.export_order}")
-    logger.info(f"  Files to concatenate: {len(selected_numbers)}")
-    logger.info(f"  Pause between files: {args.export_pause}s")
-    logger.info(f"  Sample rate: {file_sample_rate} Hz")
-
-    # Build the concatenated audio
-    chunks = [first_audio]
-    silence = np.zeros((pause_samples, 2), dtype=np.float32)
-
-    for i, file_num in enumerate(selected_numbers[1:], 1):
-        # Add silence
-        if pause_samples > 0:
-            chunks.append(silence)
-
-        # Load and add file
-        file_path = os.path.join(args.output_dir, f"{file_num}.wav")
-        audio, _ = sf.read(file_path, dtype="float32")
-        if audio.ndim == 1:
-            audio = np.column_stack((audio, audio))
-        chunks.append(audio)
-
-        if (i + 1) % 100 == 0:
-            logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
-
-    # Concatenate all chunks
-    logger.info("  Concatenating...")
-    output_audio = np.vstack(chunks)
-
-    # Write output file
-    output_path = args.export_output
-    sf.write(output_path, output_audio, file_sample_rate, subtype="FLOAT")
-
-    total_duration = len(output_audio) / file_sample_rate
-    logger.info(f"  Wrote: {output_path}")
-    logger.info(f"  Total duration: {total_duration:.2f}s ({total_duration / 60:.2f} minutes)")
-    logger.info(f"  Files used: {len(selected_numbers)}")
-
-
-def main() -> None:
-    args = parse_args()
-
-    # Set up logging
+def cmd_capture(args: argparse.Namespace) -> None:
+    """Handle the capture command."""
     logger = setup_logging(args.output_dir)
     logger.info("=" * 60)
-    logger.info("Acoustic Taffy starting")
+    logger.info("Acoustic Taffy - Capture Mode")
     logger.info(f"  Arguments: {vars(args)}")
-
-    # Handle --list-devices
-    if args.list_devices:
-        print(sd.query_devices())
-        return
 
     # Resolve and validate audio device
     device_index = resolve_device(args.device, logger)
@@ -649,19 +590,10 @@ def main() -> None:
     else:
         logger.info("Output directory is empty")
 
-    # Handle different modes
-    if args.setup:
-        run_setup_mode(args, device_index, logger)
-        return
-
-    if args.export:
-        run_export_mode(args, logger)
-        return
-
     # Calculate tail samples (needed for both fresh start and resume)
     tail_samples = int(args.tail * args.sample_rate)
 
-    # Normal operation mode
+    # Initialize or resume
     if not existing_files:
         # Need to create 0.wav from input
         if not os.path.exists(args.input):
@@ -703,52 +635,36 @@ def main() -> None:
     # Delay handling for resume
     delay = None
     if current_file >= 1:
-        # We have at least 1.wav, so we can measure delay from 0.wav and 1.wav
-        logger.info("Re-measuring delay from existing files...")
+        # We have at least 1.wav, so we need to re-measure delay
+        logger.info("Re-measuring delay...")
         zero_path = os.path.join(args.output_dir, "0.wav")
-        one_path = os.path.join(args.output_dir, "1.wav")
         zero_audio, _ = sf.read(zero_path, dtype="float32")
-        one_audio, _ = sf.read(one_path, dtype="float32")
 
-        # 1.wav is already trimmed, so we need to use cross-correlation differently
-        # The delay can be inferred from the length difference
-        # 1.wav length = original_length + tail
-        # We can verify by checking file lengths match expectations
-        expected_length = original_length + tail_samples
-        if len(one_audio) == expected_length:
-            # Files are aligned, we need to re-record to get actual delay
-            # For simplicity, we'll measure delay on next iteration if resuming at file 1
-            # For file 2+, the delay was already used, so we estimate from file structure
-            # Actually, we need the delay to know how long to record
-            # Best approach: store delay in a metadata file, or re-measure each time
-            # For now, re-measure by doing a test play/record
-            logger.info("  Performing test recording to measure delay...")
-            test_record_duration = max_delay_samples + original_length + tail_samples
-            test_recorded = play_and_record(
-                zero_audio,
-                test_record_duration,
-                args.sample_rate,
-                args.buffer_size,
-                device_index,
-                logger,
+        # Perform test recording to measure delay
+        logger.info("  Performing test recording to measure delay...")
+        test_record_duration = max_delay_samples + original_length + tail_samples
+        test_recorded = play_and_record(
+            zero_audio,
+            test_record_duration,
+            args.sample_rate,
+            args.buffer_size,
+            device_index,
+            logger,
+        )
+        delay = measure_delay(
+            zero_audio,
+            test_recorded,
+            max_delay_samples,
+            args.sample_rate,
+            logger,
+            debug=args.debug,
+            debug_label="Resume Delay",
+        )
+        if delay > max_delay_samples:
+            logger.error(
+                f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
+                f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
             )
-            delay = measure_delay(
-                zero_audio,
-                test_recorded,
-                max_delay_samples,
-                args.sample_rate,
-                logger,
-                debug=args.debug,
-                debug_label="Resume Delay",
-            )
-            if delay > max_delay_samples:
-                logger.error(
-                    f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
-                    f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
-                )
-                sys.exit(1)
-        else:
-            logger.error(f"1.wav has unexpected length: {len(one_audio)} (expected {expected_length})")
             sys.exit(1)
 
     # Check if we've already reached the target
@@ -837,6 +753,99 @@ def main() -> None:
         logger.info("Interrupted by user")
 
     logger.info("Acoustic Taffy finished")
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    """Handle the export command."""
+    logger = setup_logging(args.output_dir)
+    logger.info("=" * 60)
+    logger.info("Acoustic Taffy - Export Mode")
+
+    # Find existing files
+    existing_files = find_wav_files(args.output_dir)
+    if not existing_files:
+        logger.error("No files found in output directory")
+        sys.exit(1)
+
+    # Determine which files to use based on skip parameter
+    skip = args.skip
+    if skip < 1:
+        logger.error("--skip must be >= 1")
+        sys.exit(1)
+
+    # Build list of file numbers to use
+    max_file = existing_files[-1]
+    selected_numbers = [n for n in range(0, max_file + 1, skip) if n in existing_files]
+
+    if not selected_numbers:
+        logger.error("No files match the skip criteria")
+        sys.exit(1)
+
+    # Apply ordering
+    if args.order == "reverse":
+        selected_numbers = list(reversed(selected_numbers))
+
+    # Load first file to get sample rate and channels
+    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
+    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
+    if first_audio.ndim == 1:
+        first_audio = np.column_stack((first_audio, first_audio))
+
+    # Calculate silence samples using the file's sample rate
+    pause_samples = int(args.pause * file_sample_rate)
+
+    logger.info(f"Export mode:")
+    logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
+    logger.info(f"  Skip: {skip} (using every {skip}th file)")
+    logger.info(f"  Order: {args.order}")
+    logger.info(f"  Files to concatenate: {len(selected_numbers)}")
+    logger.info(f"  Pause between files: {args.pause}s")
+    logger.info(f"  Sample rate: {file_sample_rate} Hz")
+
+    # Build the concatenated audio
+    chunks = [first_audio]
+    silence = np.zeros((pause_samples, 2), dtype=np.float32)
+
+    for i, file_num in enumerate(selected_numbers[1:], 1):
+        # Add silence
+        if pause_samples > 0:
+            chunks.append(silence)
+
+        # Load and add file
+        file_path = os.path.join(args.output_dir, f"{file_num}.wav")
+        audio, _ = sf.read(file_path, dtype="float32")
+        if audio.ndim == 1:
+            audio = np.column_stack((audio, audio))
+        chunks.append(audio)
+
+        if (i + 1) % 100 == 0:
+            logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
+
+    # Concatenate all chunks
+    logger.info("  Concatenating...")
+    output_audio = np.vstack(chunks)
+
+    # Write output file
+    output_path = args.output
+    sf.write(output_path, output_audio, file_sample_rate, subtype="FLOAT")
+
+    total_duration = len(output_audio) / file_sample_rate
+    logger.info(f"  Wrote: {output_path}")
+    logger.info(f"  Total duration: {total_duration:.2f}s ({total_duration / 60:.2f} minutes)")
+    logger.info(f"  Files used: {len(selected_numbers)}")
+
+
+def main() -> None:
+    args = parse_args()
+
+    if args.command == "list-devices":
+        cmd_list_devices(args)
+    elif args.command == "setup":
+        cmd_setup(args)
+    elif args.command == "capture":
+        cmd_capture(args)
+    elif args.command == "export":
+        cmd_export(args)
 
 
 if __name__ == "__main__":

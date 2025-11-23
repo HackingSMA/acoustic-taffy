@@ -27,10 +27,19 @@ source venv/bin/activate
 
 ## Usage
 
+### Commands
+
+```bash
+taffy list-devices   # List available audio devices
+taffy setup          # Calibrate hardware gain levels
+taffy capture        # Run the main iteration loop
+taffy export         # Concatenate iteration files
+```
+
 ### List Available Audio Devices
 
 ```bash
-taffy --list-devices
+taffy list-devices
 ```
 
 ### Setup Mode (Calibration)
@@ -38,7 +47,7 @@ taffy --list-devices
 Before running iterations, use setup mode to calibrate your hardware gain levels:
 
 ```bash
-taffy --setup --input your_audio.wav
+taffy setup --input your_audio.wav
 ```
 
 This repeatedly plays and records your audio, displaying the normalization required each cycle. Adjust your hardware input/output gains until the normalization value approaches 0 dB (unity gain).
@@ -49,13 +58,16 @@ Press Ctrl+C to exit setup mode.
 
 ```bash
 # Basic usage with defaults (1000 iterations)
-taffy --input your_audio.wav
+taffy capture --input your_audio.wav
 
 # Specify number of iterations and output directory
-taffy --input your_audio.wav --iterations 500 --output-dir my_output/
+taffy capture --input your_audio.wav --iterations 500 --output-dir my_output/
 
 # Use a specific audio device
-taffy --input your_audio.wav --device "USB Audio"
+taffy capture --input your_audio.wav --device "USB Audio"
+
+# Reset and start fresh
+taffy capture --reset --input your_audio.wav
 ```
 
 The script can be interrupted with Ctrl+C and resumed later. It will continue from the last completed iteration.
@@ -66,25 +78,33 @@ After running iterations, create a single audio file that documents the transfor
 
 ```bash
 # Export all iterations
-taffy --export
+taffy export
 
 # Export every 10th iteration
-taffy --export --export-skip 10
+taffy export --skip 10
 
 # Export in reverse order with 0.5s pause between files
-taffy --export --export-order reverse --export-pause 0.5
+taffy export --order reverse --pause 0.5
 
 # Custom output filename
-taffy --export --export-output transformation.wav
+taffy export --output transformation.wav
 ```
 
-### Reset and Start Fresh
+## Command Reference
 
-```bash
-taffy --reset --input your_audio.wav
-```
+### `taffy setup`
 
-## Command Line Options
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--input` | `input.wav` | Input audio file |
+| `--sample-rate` | `44100` | Sample rate in Hz |
+| `--normalize` | `-6` | Normalization level in dBFS |
+| `--tail` | `1.0` | Tail duration in seconds |
+| `--max-delay` | `1.0` | Maximum expected system delay in seconds |
+| `--buffer-size` | `512` | Audio buffer size in samples |
+| `--device` | system default | Audio device index or name |
+
+### `taffy capture`
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -97,14 +117,18 @@ taffy --reset --input your_audio.wav
 | `--max-delay` | `1.0` | Maximum expected system delay in seconds |
 | `--buffer-size` | `512` | Audio buffer size in samples |
 | `--device` | system default | Audio device index or name |
-| `--list-devices` | | List available audio devices and exit |
-| `--setup` | | Run in setup mode for gain calibration |
 | `--reset` | | Clear output directory before starting |
-| `--export` | | Run in export mode |
-| `--export-output` | `export.wav` | Output filename for export |
-| `--export-order` | `forward` | Order: `forward` or `reverse` |
-| `--export-pause` | `0.1` | Silence between files in seconds |
-| `--export-skip` | `1` | Use every nth file |
+| `--debug` | | Enable debug mode (writes diagnostic files) |
+
+### `taffy export`
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--output-dir` | `output/` | Output directory containing iteration files |
+| `--output` | `export.wav` | Output filename for concatenated audio |
+| `--order` | `forward` | Order: `forward` or `reverse` |
+| `--pause` | `0.1` | Silence between files in seconds |
+| `--skip` | `1` | Use every nth file |
 
 ## Output Files
 
