@@ -453,8 +453,8 @@ def measure_delay(
     # Cross-correlate
     correlation = signal.correlate(search_window, ref_mono, mode="valid")
 
-    # Find peak
-    delay = np.argmax(correlation)
+    # Find peak (convert to Python int for YAML serialization)
+    delay = int(np.argmax(correlation))
 
     logger.info(f"  Measured delay: {delay} samples ({delay / sample_rate:.4f}s)")
 
