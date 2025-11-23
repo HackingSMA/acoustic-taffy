@@ -70,7 +70,14 @@ taffy capture --input your_audio.wav --device "USB Audio"
 taffy capture --reset --input your_audio.wav
 ```
 
-The script can be interrupted with Ctrl+C and resumed later. It will continue from the last completed iteration.
+The script can be interrupted with Ctrl+C and resumed later. It will continue from the last completed iteration using the saved parameters.
+
+#### Session Persistence
+
+Capture sessions are persisted in `params.yaml` in the output directory. This file stores all capture parameters and computed values (like the measured system delay).
+
+- **Resume**: When resuming, parameters are loaded from `params.yaml`. CLI arguments are ignored (with a warning if they conflict).
+- **Reset**: The `--reset` flag clears all wav files and `params.yaml`, then starts fresh. Saved parameters are used as defaults, which can be overridden by CLI arguments.
 
 ### Export Mode
 
@@ -135,4 +142,5 @@ taffy export --output transformation.wav
 - All iteration files are 32-bit floating point stereo WAV
 - Files are sequentially numbered: `0.wav`, `1.wav`, `2.wav`, etc.
 - All files have identical length for sample-accurate alignment
+- `params.yaml` stores session parameters and computed values
 - Logs are written to both stdout and `log.txt`
