@@ -524,21 +524,22 @@ def run_export_mode(args: argparse.Namespace, logger: logging.Logger) -> None:
     if args.export_order == "reverse":
         selected_numbers = list(reversed(selected_numbers))
 
+    # Load first file to get sample rate and channels
+    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
+    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
+    if first_audio.ndim == 1:
+        first_audio = np.column_stack((first_audio, first_audio))
+
+    # Calculate silence samples using the file's sample rate
+    pause_samples = int(args.export_pause * file_sample_rate)
+
     logger.info(f"Export mode:")
     logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
     logger.info(f"  Skip: {skip} (using every {skip}th file)")
     logger.info(f"  Order: {args.export_order}")
     logger.info(f"  Files to concatenate: {len(selected_numbers)}")
     logger.info(f"  Pause between files: {args.export_pause}s")
-
-    # Calculate silence samples
-    pause_samples = int(args.export_pause * args.sample_rate)
-
-    # Load first file to get sample rate and channels
-    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
-    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
-    if first_audio.ndim == 1:
-        first_audio = np.column_stack((first_audio, first_audio))
+    logger.info(f"  Sample rate: {file_sample_rate} Hz")
 
     # Build the concatenated audio
     chunks = [first_audio]
