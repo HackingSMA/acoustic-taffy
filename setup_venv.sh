@@ -19,7 +19,7 @@ pip install --upgrade pip
 
 # Install dependencies
 echo "Installing dependencies..."
-pip install sounddevice numpy scipy soundfile
+pip install sounddevice numpy scipy soundfile matplotlib
 
 echo ""
 echo "Setup complete. Activate the virtual environment with:"

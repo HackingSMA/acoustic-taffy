@@ -71,6 +71,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--export-pause", type=float, default=0.1, help="Silent interval between files in seconds")
     parser.add_argument("--export-skip", type=int, default=1, help="Use every nth file")
 
+    # Debug mode
+    parser.add_argument("--debug", action="store_true", help="Enable debug mode (writes diagnostic files to debug/)")
+
     return parser.parse_args()
 
 
@@ -315,6 +318,8 @@ def measure_delay(
     max_delay_samples: int,
     sample_rate: int,
     logger: logging.Logger,
+    debug: bool = False,
+    debug_label: str = "correlation",
 ) -> int:
     """
     Measure the delay between reference and recorded audio using cross-correlation.
@@ -325,6 +330,8 @@ def measure_delay(
         max_delay_samples: Maximum delay to search within
         sample_rate: Sample rate in Hz
         logger: Logger instance
+        debug: If True, save cross-correlation graph to debug/
+        debug_label: Label for the debug output file
 
     Returns:
         Delay in samples
@@ -346,6 +353,37 @@ def measure_delay(
     delay = np.argmax(correlation)
 
     logger.info(f"  Measured delay: {delay} samples ({delay / sample_rate:.4f}s)")
+
+    # Save debug graph if requested
+    if debug:
+        try:
+            import matplotlib
+            matplotlib.use("Agg")  # Non-interactive backend
+            import matplotlib.pyplot as plt
+
+            # Ensure debug directory exists
+            debug_dir = "debug"
+            if not os.path.exists(debug_dir):
+                os.makedirs(debug_dir)
+
+            # Create time axis in milliseconds
+            time_ms = np.arange(len(correlation)) / sample_rate * 1000
+
+            fig, ax = plt.subplots(figsize=(12, 6))
+            ax.plot(time_ms, correlation, linewidth=0.5)
+            ax.axvline(x=delay / sample_rate * 1000, color="r", linestyle="--", linewidth=0.5, label=f"Peak: {delay} samples ({delay / sample_rate * 1000:.2f} ms)")
+            ax.set_xlabel("Delay (ms)")
+            ax.set_ylabel("Cross-correlation")
+            ax.set_title(f"Cross-correlation: {debug_label}")
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+
+            output_path = os.path.join(debug_dir, f"{debug_label}.png")
+            fig.savefig(output_path, dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            logger.info(f"  Debug: saved cross-correlation graph to {output_path}")
+        except ImportError:
+            logger.warning("  Debug: matplotlib not available, skipping graph")
 
     return delay
 
@@ -701,6 +739,8 @@ def main() -> None:
                 max_delay_samples,
                 args.sample_rate,
                 logger,
+                debug=args.debug,
+                debug_label="Resume Delay",
             )
             if delay > max_delay_samples:
                 logger.error(
@@ -760,6 +800,8 @@ def main() -> None:
                     max_delay_samples,
                     args.sample_rate,
                     logger,
+                    debug=args.debug,
+                    debug_label="System Delay",
                 )
 
                 # Validate delay

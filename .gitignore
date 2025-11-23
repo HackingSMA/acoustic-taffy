@@ -4,6 +4,9 @@ venv/
 # Output directory
 output/
 
+# Debug directory
+debug/
+
 # Runtime log
 log.txt
 
