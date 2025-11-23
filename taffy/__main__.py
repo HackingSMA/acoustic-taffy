@@ -9,11 +9,15 @@ import os
 import sys
 from typing import Any, Optional
 
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
 import yaml
 from scipy import signal
+
+matplotlib.use("Agg")  # Non-interactive backend for saving figures
 
 PARAMS_FILENAME = "params.yaml"
 
@@ -337,8 +341,6 @@ def load_audio(filepath: str, target_sample_rate: int, logger: logging.Logger) -
 
     # Resample if needed
     if sample_rate != target_sample_rate:
-        from scipy import signal
-
         num_samples = int(len(data) * target_sample_rate / sample_rate)
         data = signal.resample(data, num_samples)
         data = data.astype(np.float32)
@@ -460,34 +462,27 @@ def measure_delay(
 
     # Save debug graph if requested
     if debug:
-        try:
-            import matplotlib
-            matplotlib.use("Agg")  # Non-interactive backend
-            import matplotlib.pyplot as plt
+        # Ensure debug directory exists
+        debug_dir = "debug"
+        if not os.path.exists(debug_dir):
+            os.makedirs(debug_dir)
 
-            # Ensure debug directory exists
-            debug_dir = "debug"
-            if not os.path.exists(debug_dir):
-                os.makedirs(debug_dir)
+        # Create time axis in milliseconds
+        time_ms = np.arange(len(correlation)) / sample_rate * 1000
 
-            # Create time axis in milliseconds
-            time_ms = np.arange(len(correlation)) / sample_rate * 1000
+        fig, ax = plt.subplots(figsize=(12, 6))
+        ax.plot(time_ms, correlation, linewidth=0.5)
+        ax.axvline(x=delay / sample_rate * 1000, color="r", linestyle="--", linewidth=0.5, label=f"Peak: {delay} samples ({delay / sample_rate * 1000:.2f} ms)")
+        ax.set_xlabel("Delay (ms)")
+        ax.set_ylabel("Cross-correlation")
+        ax.set_title(f"Cross-correlation: {debug_label}")
+        ax.legend()
+        ax.grid(True, alpha=0.3)
 
-            fig, ax = plt.subplots(figsize=(12, 6))
-            ax.plot(time_ms, correlation, linewidth=0.5)
-            ax.axvline(x=delay / sample_rate * 1000, color="r", linestyle="--", linewidth=0.5, label=f"Peak: {delay} samples ({delay / sample_rate * 1000:.2f} ms)")
-            ax.set_xlabel("Delay (ms)")
-            ax.set_ylabel("Cross-correlation")
-            ax.set_title(f"Cross-correlation: {debug_label}")
-            ax.legend()
-            ax.grid(True, alpha=0.3)
-
-            output_path = os.path.join(debug_dir, f"{debug_label}.png")
-            fig.savefig(output_path, dpi=150, bbox_inches="tight")
-            plt.close(fig)
-            logger.info(f"  Debug: saved cross-correlation graph to {output_path}")
-        except ImportError:
-            logger.warning("  Debug: matplotlib not available, skipping graph")
+        output_path = os.path.join(debug_dir, f"{debug_label}.png")
+        fig.savefig(output_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        logger.info(f"  Debug: saved cross-correlation graph to {output_path}")
 
     return delay
 
