@@ -7,12 +7,89 @@ import argparse
 import logging
 import os
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
+import yaml
 from scipy import signal
+
+PARAMS_FILENAME = "params.yaml"
+
+# Parameters that are stored in params.yaml
+CAPTURE_PARAMS = [
+    "input",
+    "output_dir",
+    "iterations",
+    "sample_rate",
+    "normalize",
+    "tail",
+    "max_delay",
+    "buffer_size",
+    "device",
+    "debug",
+]
+
+# Computed parameters stored in params.yaml
+COMPUTED_PARAMS = [
+    "original_length",
+    "delay",
+]
+
+
+def load_params(output_dir: str) -> Optional[dict[str, Any]]:
+    """Load parameters from params.yaml in the output directory."""
+    params_path = os.path.join(output_dir, PARAMS_FILENAME)
+    if not os.path.exists(params_path):
+        return None
+    with open(params_path, "r") as f:
+        return yaml.safe_load(f)
+
+
+def save_params(output_dir: str, params: dict[str, Any]) -> None:
+    """Save parameters to params.yaml in the output directory."""
+    params_path = os.path.join(output_dir, PARAMS_FILENAME)
+    with open(params_path, "w") as f:
+        yaml.dump(params, f, default_flow_style=False, sort_keys=False)
+
+
+def check_conflicting_params(
+    args: argparse.Namespace,
+    saved_params: dict[str, Any],
+    logger: logging.Logger,
+) -> None:
+    """Warn if any CLI arguments conflict with saved parameters."""
+    # Get the default values from argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", default="input.wav")
+    parser.add_argument("--output-dir", default="output/")
+    parser.add_argument("--iterations", type=int, default=1000)
+    parser.add_argument("--sample-rate", type=int, default=44100)
+    parser.add_argument("--normalize", type=float, default=-6.0)
+    parser.add_argument("--tail", type=float, default=1.0)
+    parser.add_argument("--max-delay", type=float, default=1.0)
+    parser.add_argument("--buffer-size", type=int, default=512)
+    parser.add_argument("--device", default=None)
+    parser.add_argument("--debug", action="store_true")
+    defaults = vars(parser.parse_args([]))
+
+    # Check each parameter
+    for param in CAPTURE_PARAMS:
+        arg_key = param.replace("_", "-")
+        arg_value = getattr(args, param.replace("-", "_"), None)
+        saved_value = saved_params.get(param)
+
+        # Skip if not in saved params
+        if saved_value is None:
+            continue
+
+        # Check if CLI value differs from default AND differs from saved
+        default_value = defaults.get(param.replace("-", "_"))
+        if arg_value != default_value and arg_value != saved_value:
+            logger.warning(
+                f"Ignoring --{arg_key}={arg_value} (using saved value: {saved_value})"
+            )
 
 
 def setup_logging(output_dir: str) -> logging.Logger:
@@ -561,93 +638,161 @@ def cmd_setup(args: argparse.Namespace) -> None:
 
 def cmd_capture(args: argparse.Namespace) -> None:
     """Handle the capture command."""
+    # Ensure output directory exists first (needed for logging and params)
+    if not os.path.exists(args.output_dir):
+        os.makedirs(args.output_dir)
+
     logger = setup_logging(args.output_dir)
     logger.info("=" * 60)
     logger.info("Acoustic Taffy - Capture Mode")
-    logger.info(f"  Arguments: {vars(args)}")
 
-    # Resolve and validate audio device
-    device_index = resolve_device(args.device, logger)
-    validate_device(device_index, args.sample_rate, logger)
+    # Check for existing params.yaml
+    saved_params = load_params(args.output_dir)
+    params_path = os.path.join(args.output_dir, PARAMS_FILENAME)
 
-    # Ensure output directory exists
-    ensure_output_dir(args.output_dir, logger)
-
-    # Handle --reset: clear output directory
+    # Determine mode: fresh start, resume, or reset
     if args.reset:
+        # Reset mode: use saved params as defaults, CLI overrides
+        logger.info("Reset mode requested")
+
+        # Delete existing wav files
         existing = find_wav_files(args.output_dir)
         if existing:
-            logger.info(f"Resetting: removing {len(existing)} files from output directory...")
+            logger.info(f"  Removing {len(existing)} wav files...")
             for num in existing:
                 filepath = os.path.join(args.output_dir, f"{num}.wav")
                 os.remove(filepath)
-            logger.info("Output directory cleared")
+
+        # Delete existing params.yaml
+        if os.path.exists(params_path):
+            os.remove(params_path)
+            logger.info(f"  Removed {PARAMS_FILENAME}")
+
+        # Build new params: saved values as defaults, CLI overrides
+        params = {}
+        for param in CAPTURE_PARAMS:
+            cli_value = getattr(args, param.replace("-", "_"), None)
+            saved_value = saved_params.get(param) if saved_params else None
+            # Use CLI value (it will be the default if not specified)
+            params[param] = cli_value
+        saved_params = None  # Treat as fresh start from here
+
+    elif saved_params is not None:
+        # Resume mode: use saved params, warn about conflicts
+        logger.info("Resuming from existing session")
+        check_conflicting_params(args, saved_params, logger)
+        params = saved_params
+        logger.info(f"  Loaded parameters from {PARAMS_FILENAME}")
+
+    else:
+        # Fresh start: use CLI args
+        logger.info("Starting new capture session")
+
+        # Defensively delete any stray wav files
+        existing = find_wav_files(args.output_dir)
+        if existing:
+            logger.info(f"  Cleaning up {len(existing)} stray wav files...")
+            for num in existing:
+                filepath = os.path.join(args.output_dir, f"{num}.wav")
+                os.remove(filepath)
+
+        # Build params from CLI
+        params = {}
+        for param in CAPTURE_PARAMS:
+            params[param] = getattr(args, param.replace("-", "_"), None)
+
+    # Log effective parameters
+    logger.info(f"  Parameters: {params}")
+
+    # Extract parameters for use
+    input_file = params["input"]
+    output_dir = params["output_dir"]
+    iterations = params["iterations"]
+    sample_rate = params["sample_rate"]
+    normalize_level = params["normalize"]
+    tail = params["tail"]
+    max_delay = params["max_delay"]
+    buffer_size = params["buffer_size"]
+    device = params["device"]
+    debug = params["debug"]
+
+    # Computed params (may be loaded from saved)
+    original_length = params.get("original_length")
+    delay = params.get("delay")
+
+    # Resolve and validate audio device
+    device_index = resolve_device(device, logger)
+    validate_device(device_index, sample_rate, logger)
+
+    # Calculate timing values
+    tail_samples = int(tail * sample_rate)
+    max_delay_samples = int(max_delay * sample_rate)
 
     # Find existing files
-    existing_files = find_wav_files(args.output_dir)
-    if existing_files:
-        logger.info(f"Found {len(existing_files)} existing files (0-{existing_files[-1]})")
-    else:
-        logger.info("Output directory is empty")
+    existing_files = find_wav_files(output_dir)
 
-    # Calculate tail samples (needed for both fresh start and resume)
-    tail_samples = int(args.tail * args.sample_rate)
-
-    # Initialize or resume
+    # Initialize or continue
     if not existing_files:
         # Need to create 0.wav from input
-        if not os.path.exists(args.input):
-            logger.error(f"Input file not found: {args.input}")
+        if not os.path.exists(input_file):
+            logger.error(f"Input file not found: {input_file}")
             sys.exit(1)
 
-        audio = load_audio(args.input, args.sample_rate, logger)
+        audio = load_audio(input_file, sample_rate, logger)
         original_length = len(audio)
-        logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
+        logger.info(f"Original length: {original_length} samples ({original_length / sample_rate:.3f}s)")
 
         # Normalize
-        audio = normalize_audio(audio, args.normalize, logger)
+        audio = normalize_audio(audio, normalize_level, logger)
 
         # Append tail silence so 0.wav has same length as other files
         tail_silence = np.zeros((tail_samples, 2), dtype=np.float32)
         audio = np.vstack([audio, tail_silence])
-        logger.info(f"  Added {tail_samples} samples ({args.tail}s) tail silence")
+        logger.info(f"  Added {tail_samples} samples ({tail}s) tail silence")
 
         # Write as 0.wav
-        zero_path = os.path.join(args.output_dir, "0.wav")
-        write_wav(zero_path, audio, args.sample_rate, logger)
+        zero_path = os.path.join(output_dir, "0.wav")
+        write_wav(zero_path, audio, sample_rate, logger)
 
         current_file = 0
+
+        # Save initial params (without delay yet)
+        params["original_length"] = original_length
+        save_params(output_dir, params)
+        logger.info(f"  Saved parameters to {PARAMS_FILENAME}")
     else:
         # Resume from existing files
         current_file = existing_files[-1]
-        logger.info(f"Resuming from file {current_file}.wav")
+        logger.info(f"Found {len(existing_files)} existing files (0-{current_file})")
 
-        # Load 0.wav to get original length (subtract tail to get true original)
-        zero_path = os.path.join(args.output_dir, "0.wav")
-        zero_audio = load_audio(zero_path, args.sample_rate, logger)
-        original_length = len(zero_audio) - tail_samples
-        logger.info(f"Original length: {original_length} samples ({original_length / args.sample_rate:.3f}s)")
+        # original_length should be in saved params
+        if original_length is None:
+            logger.error(f"Cannot resume: original_length not found in {PARAMS_FILENAME}")
+            sys.exit(1)
 
-    # Calculate timing parameters
-    max_delay_samples = int(args.max_delay * args.sample_rate)
+        logger.info(f"Original length: {original_length} samples ({original_length / sample_rate:.3f}s)")
+
+    # Calculate target length
     target_length = original_length + tail_samples
 
-    # Delay handling for resume
-    delay = None
-    if current_file >= 1:
-        # We have at least 1.wav, so we need to re-measure delay
-        logger.info("Re-measuring delay...")
-        zero_path = os.path.join(args.output_dir, "0.wav")
+    # Handle delay
+    if delay is not None:
+        # Use saved delay
+        logger.info(f"Using saved delay: {delay} samples ({delay / sample_rate:.4f}s)")
+    elif current_file >= 1:
+        # We have files but no saved delay - shouldn't happen with params.yaml
+        # but handle it by re-measuring
+        logger.warning("Delay not found in params, re-measuring...")
+        zero_path = os.path.join(output_dir, "0.wav")
         zero_audio, _ = sf.read(zero_path, dtype="float32")
 
-        # Perform test recording to measure delay
         logger.info("  Performing test recording to measure delay...")
         test_record_duration = max_delay_samples + original_length + tail_samples
         test_recorded = play_and_record(
             zero_audio,
             test_record_duration,
-            args.sample_rate,
-            args.buffer_size,
+            sample_rate,
+            buffer_size,
             device_index,
             logger,
         )
@@ -655,37 +800,41 @@ def cmd_capture(args: argparse.Namespace) -> None:
             zero_audio,
             test_recorded,
             max_delay_samples,
-            args.sample_rate,
+            sample_rate,
             logger,
-            debug=args.debug,
+            debug=debug,
             debug_label="Resume Delay",
         )
         if delay > max_delay_samples:
             logger.error(
-                f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
-                f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
+                f"Measured delay ({delay} samples, {delay / sample_rate:.4f}s) "
+                f"exceeds max_delay ({max_delay_samples} samples, {max_delay}s)"
             )
             sys.exit(1)
 
+        # Save the delay
+        params["delay"] = delay
+        save_params(output_dir, params)
+
     # Check if we've already reached the target
-    if current_file >= args.iterations:
-        logger.info(f"Already at iteration {current_file}, target is {args.iterations}")
+    if current_file >= iterations:
+        logger.info(f"Already at iteration {current_file}, target is {iterations}")
         logger.info("Acoustic Taffy finished")
         return
 
     # Main iteration loop
-    logger.info(f"Starting iteration loop: {current_file + 1} to {args.iterations}")
+    logger.info(f"Starting iteration loop: {current_file + 1} to {iterations}")
 
     try:
-        for iteration in range(current_file + 1, args.iterations + 1):
-            logger.info(f"Iteration {iteration}/{args.iterations}")
+        for iteration in range(current_file + 1, iterations + 1):
+            logger.info(f"Iteration {iteration}/{iterations}")
 
             # Load the most recent file (already normalized from previous iteration)
-            prev_path = os.path.join(args.output_dir, f"{iteration - 1}.wav")
-            audio = load_audio(prev_path, args.sample_rate, logger)
+            prev_path = os.path.join(output_dir, f"{iteration - 1}.wav")
+            audio = load_audio(prev_path, sample_rate, logger)
 
             # Determine recording duration
-            if iteration == 1:
+            if delay is None:
                 # First iteration: use max_delay for recording (delay not yet known)
                 record_duration = max_delay_samples + original_length + tail_samples
             else:
@@ -693,39 +842,43 @@ def cmd_capture(args: argparse.Namespace) -> None:
                 record_duration = delay + original_length + tail_samples
 
             # Play and record
-            logger.info(f"  Recording {record_duration} samples ({record_duration / args.sample_rate:.3f}s)...")
+            logger.info(f"  Recording {record_duration} samples ({record_duration / sample_rate:.3f}s)...")
             recorded = play_and_record(
                 audio,
                 record_duration,
-                args.sample_rate,
-                args.buffer_size,
+                sample_rate,
+                buffer_size,
                 device_index,
                 logger,
             )
 
-            # Process the recording
-            if iteration == 1:
-                # Measure delay using cross-correlation with 0.wav
-                zero_path = os.path.join(args.output_dir, "0.wav")
+            # Measure delay on first iteration
+            if delay is None:
+                zero_path = os.path.join(output_dir, "0.wav")
                 zero_audio, _ = sf.read(zero_path, dtype="float32")
 
                 delay = measure_delay(
                     zero_audio,
                     recorded,
                     max_delay_samples,
-                    args.sample_rate,
+                    sample_rate,
                     logger,
-                    debug=args.debug,
+                    debug=debug,
                     debug_label="System Delay",
                 )
 
                 # Validate delay
                 if delay > max_delay_samples:
                     logger.error(
-                        f"Measured delay ({delay} samples, {delay / args.sample_rate:.4f}s) "
-                        f"exceeds max_delay ({max_delay_samples} samples, {args.max_delay}s)"
+                        f"Measured delay ({delay} samples, {delay / sample_rate:.4f}s) "
+                        f"exceeds max_delay ({max_delay_samples} samples, {max_delay}s)"
                     )
                     sys.exit(1)
+
+                # Save delay to params
+                params["delay"] = delay
+                save_params(output_dir, params)
+                logger.info(f"  Saved delay to {PARAMS_FILENAME}")
 
             # Trim the delay from the beginning
             trimmed = recorded[delay:]
@@ -740,11 +893,11 @@ def cmd_capture(args: argparse.Namespace) -> None:
                 logger.warning(f"  Recording was short, padded with {len(padding)} samples of silence")
 
             # Normalize before writing
-            trimmed = normalize_audio(trimmed, args.normalize, logger)
+            trimmed = normalize_audio(trimmed, normalize_level, logger)
 
             # Write the output file
-            out_path = os.path.join(args.output_dir, f"{iteration}.wav")
-            write_wav(out_path, trimmed, args.sample_rate, logger)
+            out_path = os.path.join(output_dir, f"{iteration}.wav")
+            write_wav(out_path, trimmed, sample_rate, logger)
 
             logger.info("")
 
