@@ -893,6 +893,17 @@ def cmd_export(args: argparse.Namespace) -> None:
     logger.info("=" * 60)
     logger.info("Acoustic Taffy - Export Mode")
 
+    # Load params.yaml to get original_length
+    params = load_params(args.output_dir)
+    if params is None:
+        logger.error(f"{PARAMS_FILENAME} not found in output directory")
+        sys.exit(1)
+
+    original_length = params.get("original_length")
+    if original_length is None:
+        logger.error(f"original_length not found in {PARAMS_FILENAME}")
+        sys.exit(1)
+
     # Find existing files
     existing_files = find_wav_files(args.output_dir)
     if not existing_files:
@@ -917,45 +928,57 @@ def cmd_export(args: argparse.Namespace) -> None:
     if args.order == "reverse":
         selected_numbers = list(reversed(selected_numbers))
 
-    # Load first file to get sample rate and channels
+    # Load first file to get sample rate
     first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
-    first_audio, file_sample_rate = sf.read(first_path, dtype="float32")
-    if first_audio.ndim == 1:
-        first_audio = np.column_stack((first_audio, first_audio))
+    _, file_sample_rate = sf.read(first_path, dtype="float32")
 
-    # Calculate silence samples using the file's sample rate
+    # Calculate spacing between file starts
     pause_samples = int(args.pause * file_sample_rate)
+    step = original_length + pause_samples
 
     logger.info(f"Export mode:")
     logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
     logger.info(f"  Skip: {skip} (using every {skip}th file)")
     logger.info(f"  Order: {args.order}")
-    logger.info(f"  Files to concatenate: {len(selected_numbers)}")
-    logger.info(f"  Pause between files: {args.pause}s")
+    logger.info(f"  Files to export: {len(selected_numbers)}")
+    logger.info(f"  Original length: {original_length} samples ({original_length / file_sample_rate:.3f}s)")
+    logger.info(f"  Pause between files: {args.pause}s ({pause_samples} samples)")
+    logger.info(f"  Step size: {step} samples ({step / file_sample_rate:.3f}s)")
     logger.info(f"  Sample rate: {file_sample_rate} Hz")
 
-    # Build the concatenated audio
-    chunks = [first_audio]
-    silence = np.zeros((pause_samples, 2), dtype=np.float32)
+    # Load the last file to determine total output length
+    last_path = os.path.join(args.output_dir, f"{selected_numbers[-1]}.wav")
+    last_audio, _ = sf.read(last_path, dtype="float32")
+    if last_audio.ndim == 1:
+        last_audio = np.column_stack((last_audio, last_audio))
 
-    for i, file_num in enumerate(selected_numbers[1:], 1):
-        # Add silence
-        if pause_samples > 0:
-            chunks.append(silence)
+    # Total length: (num_files - 1) * step + len(last_file)
+    num_files = len(selected_numbers)
+    total_length = (num_files - 1) * step + len(last_audio)
 
-        # Load and add file
+    logger.info(f"  Output length: {total_length} samples ({total_length / file_sample_rate:.2f}s)")
+
+    # Create output buffer
+    output_audio = np.zeros((total_length, 2), dtype=np.float32)
+
+    # Add each file at its position with overlap-add
+    for i, file_num in enumerate(selected_numbers):
         file_path = os.path.join(args.output_dir, f"{file_num}.wav")
         audio, _ = sf.read(file_path, dtype="float32")
         if audio.ndim == 1:
             audio = np.column_stack((audio, audio))
-        chunks.append(audio)
+
+        # Calculate start position for this file
+        start_pos = i * step
+
+        # Add (sum) the audio at this position
+        end_pos = start_pos + len(audio)
+        output_audio[start_pos:end_pos] += audio
 
         if (i + 1) % 100 == 0:
-            logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
+            logger.info(f"  Processed {i + 1}/{num_files} files...")
 
-    # Concatenate all chunks
-    logger.info("  Concatenating...")
-    output_audio = np.vstack(chunks)
+    logger.info(f"  Processed {num_files}/{num_files} files...")
 
     # Write output file
     output_path = args.output
@@ -964,7 +987,7 @@ def cmd_export(args: argparse.Namespace) -> None:
     total_duration = len(output_audio) / file_sample_rate
     logger.info(f"  Wrote: {output_path}")
     logger.info(f"  Total duration: {total_duration:.2f}s ({total_duration / 60:.2f} minutes)")
-    logger.info(f"  Files used: {len(selected_numbers)}")
+    logger.info(f"  Files used: {num_files}")
 
 
 def main() -> None:
