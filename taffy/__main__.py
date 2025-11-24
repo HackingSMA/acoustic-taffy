@@ -181,6 +181,18 @@ def parse_args() -> argparse.Namespace:
     export_parser.add_argument("--pause", type=float, default=0.1, help="Silent interval between files in seconds")
     export_parser.add_argument("--skip", type=int, default=1, help="Use every nth file")
 
+    # waterfall command
+    waterfall_parser = subparsers.add_parser(
+        "waterfall",
+        help="Generate a waterfall spectrogram from iteration files",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    waterfall_parser.add_argument("--output-dir", default="output/", help="Output directory containing iteration files")
+    waterfall_parser.add_argument("--output", default="waterfall.png", help="Output filename for waterfall image")
+    waterfall_parser.add_argument("--skip", type=int, default=1, help="Use every nth file")
+    waterfall_parser.add_argument("--min-freq", type=float, default=10.0, help="Minimum frequency in Hz")
+    waterfall_parser.add_argument("--db-range", type=float, default=80.0, help="Dynamic range in dB (from peak)")
+
     args = parser.parse_args()
 
     # Show help if no command provided
@@ -1049,6 +1061,147 @@ def cmd_export(args: argparse.Namespace) -> None:
     logger.info(f"  Files used: {num_files}")
 
 
+def cmd_waterfall(args: argparse.Namespace) -> None:
+    """Handle the waterfall command."""
+    logger = setup_logging(args.output_dir)
+    logger.info("=" * 60)
+    logger.info("Acoustic Taffy - Waterfall Mode")
+
+    # Find existing files
+    existing_files = find_wav_files(args.output_dir)
+    if not existing_files:
+        logger.error("No files found in output directory")
+        sys.exit(1)
+
+    # Determine which files to use based on skip parameter
+    skip = args.skip
+    if skip < 1:
+        logger.error("--skip must be >= 1")
+        sys.exit(1)
+
+    # Build list of file numbers to use (always forward order)
+    max_file = existing_files[-1]
+    selected_numbers = [n for n in range(0, max_file + 1, skip) if n in existing_files]
+
+    if not selected_numbers:
+        logger.error("No files match the skip criteria")
+        sys.exit(1)
+
+    # Load first file to get sample rate
+    first_path = os.path.join(args.output_dir, f"{selected_numbers[0]}.wav")
+    _, sample_rate = sf.read(first_path, dtype="float32")
+
+    nyquist = sample_rate / 2
+    min_freq = args.min_freq
+
+    logger.info(f"Waterfall mode:")
+    logger.info(f"  Files found: {len(existing_files)} (0 to {max_file})")
+    logger.info(f"  Skip: {skip} (using every {skip}th file)")
+    logger.info(f"  Files to process: {len(selected_numbers)}")
+    logger.info(f"  Sample rate: {sample_rate} Hz")
+    logger.info(f"  Frequency range: {min_freq} Hz to {nyquist} Hz")
+    logger.info(f"  Dynamic range: {args.db_range} dB")
+
+    # Compute FFT for each file and collect magnitude spectra
+    # We'll store magnitude in dB for each file
+    spectra = []
+    freq_bins = None
+
+    for i, file_num in enumerate(selected_numbers):
+        file_path = os.path.join(args.output_dir, f"{file_num}.wav")
+        audio, _ = sf.read(file_path, dtype="float32")
+
+        # Convert to mono if needed
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1)
+
+        # Compute FFT (no windowing as files start/end with silence)
+        n_samples = len(audio)
+        fft_result = np.fft.rfft(audio)
+        magnitude = np.abs(fft_result)
+
+        # Store frequency bins (same for all files since we use rfft)
+        if freq_bins is None:
+            freq_bins = np.fft.rfftfreq(n_samples, 1.0 / sample_rate)
+
+        spectra.append(magnitude)
+
+        if (i + 1) % 100 == 0:
+            logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
+
+    logger.info(f"  Processed {len(selected_numbers)}/{len(selected_numbers)} files...")
+
+    # Find global peak for dB reference
+    global_peak = max(np.max(s) for s in spectra)
+    if global_peak == 0:
+        logger.error("All files are silent")
+        sys.exit(1)
+
+    # Convert to dB with global peak as 0 dB reference
+    spectra_db = []
+    for magnitude in spectra:
+        # Avoid log(0) by using a small floor
+        magnitude_safe = np.maximum(magnitude, 1e-10)
+        db = 20 * np.log10(magnitude_safe / global_peak)
+        spectra_db.append(db)
+
+    # Stack into 2D array: rows = files (iterations), columns = frequency bins
+    spectra_2d = np.array(spectra_db)
+
+    # Filter to frequency range [min_freq, nyquist]
+    freq_mask = (freq_bins >= min_freq) & (freq_bins <= nyquist)
+    freq_bins_filtered = freq_bins[freq_mask]
+    spectra_filtered = spectra_2d[:, freq_mask]
+
+    # Clamp to dynamic range
+    db_floor = -args.db_range
+    spectra_clamped = np.clip(spectra_filtered, db_floor, 0)
+
+    # Create the waterfall plot
+    fig, ax = plt.subplots(figsize=(1920 / 150, 1080 / 150), dpi=150)
+
+    # Use pcolormesh for the waterfall display
+    # X axis: frequency (log scale)
+    # Y axis: iteration number
+    # We need to create mesh coordinates
+    # For pcolormesh, we need bin edges, not centers
+    im = ax.pcolormesh(
+        freq_bins_filtered,
+        np.arange(len(selected_numbers) + 1),  # iteration edges
+        spectra_clamped,
+        shading="flat",
+        cmap="inferno",
+        vmin=db_floor,
+        vmax=0,
+    )
+
+    ax.set_xscale("log")
+    ax.set_xlabel("Frequency (Hz)")
+    ax.set_ylabel("Iteration")
+    ax.set_title("Acoustic Taffy - Frequency Evolution")
+
+    # Set x-axis limits
+    ax.set_xlim(min_freq, nyquist)
+
+    # Add colorbar
+    fig.colorbar(im, ax=ax, label="Magnitude (dB)")
+
+    # Set y-axis ticks to show iteration numbers
+    # Show a reasonable number of ticks
+    num_ticks = min(10, len(selected_numbers))
+    tick_indices = np.linspace(0, len(selected_numbers) - 1, num_ticks, dtype=int)
+    ax.set_yticks(tick_indices + 0.5)  # Center ticks in cells
+    ax.set_yticklabels([str(selected_numbers[i]) for i in tick_indices])
+
+    # Save the figure
+    output_path = args.output
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    logger.info(f"  Wrote: {output_path}")
+    logger.info(f"  Image size: 1920x1080 @ 150 DPI")
+
+
 def main() -> None:
     args = parse_args()
 
@@ -1060,6 +1213,8 @@ def main() -> None:
         cmd_capture(args)
     elif args.command == "export":
         cmd_export(args)
+    elif args.command == "waterfall":
+        cmd_waterfall(args)
 
 
 if __name__ == "__main__":
