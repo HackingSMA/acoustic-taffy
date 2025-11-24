@@ -751,8 +751,37 @@ def cmd_capture(args: argparse.Namespace) -> None:
 
         current_file = 0
 
-        # Save initial params (without delay yet)
+        # Save original_length to params
         params["original_length"] = original_length
+
+        # Measure delay upfront
+        logger.info("Measuring system delay...")
+        test_record_duration = max_delay_samples + original_length + tail_samples
+        test_recorded = play_and_record(
+            audio,
+            test_record_duration,
+            sample_rate,
+            buffer_size,
+            device_index,
+            logger,
+        )
+        delay = measure_delay(
+            audio,
+            test_recorded,
+            max_delay_samples,
+            sample_rate,
+            logger,
+            debug=debug,
+            debug_label="System Delay",
+        )
+        if delay > max_delay_samples:
+            logger.error(
+                f"Measured delay ({delay} samples, {delay / sample_rate:.4f}s) "
+                f"exceeds max_delay ({max_delay_samples} samples, {max_delay}s)"
+            )
+            sys.exit(1)
+
+        params["delay"] = delay
         save_params(output_dir, params)
         logger.info(f"  Saved parameters to {PARAMS_FILENAME}")
     else:
@@ -770,18 +799,15 @@ def cmd_capture(args: argparse.Namespace) -> None:
     # Calculate target length
     target_length = original_length + tail_samples
 
-    # Handle delay
+    # Handle delay (should always be set by now, but handle edge case)
     if delay is not None:
-        # Use saved delay
         logger.info(f"Using saved delay: {delay} samples ({delay / sample_rate:.4f}s)")
-    elif current_file >= 1:
-        # We have files but no saved delay - shouldn't happen with params.yaml
-        # but handle it by re-measuring
-        logger.warning("Delay not found in params, re-measuring...")
+    else:
+        # Shouldn't happen with current flow, but handle it by re-measuring
+        logger.warning("Delay not found in params, measuring...")
         zero_path = os.path.join(output_dir, "0.wav")
         zero_audio, _ = sf.read(zero_path, dtype="float32")
 
-        logger.info("  Performing test recording to measure delay...")
         test_record_duration = max_delay_samples + original_length + tail_samples
         test_recorded = play_and_record(
             zero_audio,
@@ -798,7 +824,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             sample_rate,
             logger,
             debug=debug,
-            debug_label="Resume Delay",
+            debug_label="System Delay",
         )
         if delay > max_delay_samples:
             logger.error(
@@ -807,7 +833,6 @@ def cmd_capture(args: argparse.Namespace) -> None:
             )
             sys.exit(1)
 
-        # Save the delay
         params["delay"] = delay
         save_params(output_dir, params)
 
@@ -820,6 +845,9 @@ def cmd_capture(args: argparse.Namespace) -> None:
     # Main iteration loop
     logger.info(f"Starting iteration loop: {current_file + 1} to {iterations}")
 
+    # Calculate recording duration (delay is always known at this point)
+    record_duration = delay + original_length + tail_samples
+
     try:
         for iteration in range(current_file + 1, iterations + 1):
             logger.info(f"Iteration {iteration}/{iterations}")
@@ -827,14 +855,6 @@ def cmd_capture(args: argparse.Namespace) -> None:
             # Load the most recent file (already normalized from previous iteration)
             prev_path = os.path.join(output_dir, f"{iteration - 1}.wav")
             audio = load_audio(prev_path, sample_rate, logger)
-
-            # Determine recording duration
-            if delay is None:
-                # First iteration: use max_delay for recording (delay not yet known)
-                record_duration = max_delay_samples + original_length + tail_samples
-            else:
-                # Subsequent iterations: use measured delay
-                record_duration = delay + original_length + tail_samples
 
             # Play and record
             logger.info(f"  Recording {record_duration} samples ({record_duration / sample_rate:.3f}s)...")
@@ -846,34 +866,6 @@ def cmd_capture(args: argparse.Namespace) -> None:
                 device_index,
                 logger,
             )
-
-            # Measure delay on first iteration
-            if delay is None:
-                zero_path = os.path.join(output_dir, "0.wav")
-                zero_audio, _ = sf.read(zero_path, dtype="float32")
-
-                delay = measure_delay(
-                    zero_audio,
-                    recorded,
-                    max_delay_samples,
-                    sample_rate,
-                    logger,
-                    debug=debug,
-                    debug_label="System Delay",
-                )
-
-                # Validate delay
-                if delay > max_delay_samples:
-                    logger.error(
-                        f"Measured delay ({delay} samples, {delay / sample_rate:.4f}s) "
-                        f"exceeds max_delay ({max_delay_samples} samples, {max_delay}s)"
-                    )
-                    sys.exit(1)
-
-                # Save delay to params
-                params["delay"] = delay
-                save_params(output_dir, params)
-                logger.info(f"  Saved delay to {PARAMS_FILENAME}")
 
             # Trim the delay from the beginning
             trimmed = recorded[delay:]
