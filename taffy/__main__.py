@@ -1161,32 +1161,47 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
     # Create the waterfall plot
     fig, ax = plt.subplots(figsize=(1920 / 150, 1080 / 150), dpi=150)
 
-    # Use pcolormesh for the waterfall display
-    # X axis: frequency (log scale)
-    # Y axis: iteration number
-    im = ax.pcolormesh(
-        common_freqs,
-        np.arange(len(selected_numbers) + 1),  # iteration edges
+    # Use imshow for the waterfall display
+    # The data is already on a log-spaced frequency grid, so we display linearly
+    # but label the axis with log-spaced tick marks
+    im = ax.imshow(
         spectra_clamped,
-        shading="nearest",
+        aspect="auto",
+        origin="lower",
         cmap="inferno",
         vmin=db_floor,
         vmax=0,
+        extent=[0, num_freq_bins, 0, len(selected_numbers)],
     )
 
-    ax.set_xscale("log")
+    # Set up frequency axis with log-spaced tick labels
+    # Choose nice frequency values for ticks
+    freq_ticks = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+    freq_ticks = [f for f in freq_ticks if min_freq <= f <= nyquist]
+
+    # Convert frequency values to x positions (index into common_freqs)
+    tick_positions = []
+    tick_labels = []
+    for f in freq_ticks:
+        # Find the index in common_freqs closest to this frequency
+        idx = np.searchsorted(common_freqs, f)
+        if idx < num_freq_bins:
+            tick_positions.append(idx)
+            if f >= 1000:
+                tick_labels.append(f"{f // 1000}k")
+            else:
+                tick_labels.append(str(f))
+
+    ax.set_xticks(tick_positions)
+    ax.set_xticklabels(tick_labels)
     ax.set_xlabel("Frequency (Hz)")
     ax.set_ylabel("Iteration")
     ax.set_title("Acoustic Taffy - Frequency Evolution")
-
-    # Set x-axis limits
-    ax.set_xlim(min_freq, nyquist)
 
     # Add colorbar
     fig.colorbar(im, ax=ax, label="Magnitude (dB)")
 
     # Set y-axis ticks to show iteration numbers
-    # Show a reasonable number of ticks
     num_ticks = min(10, len(selected_numbers))
     tick_indices = np.linspace(0, len(selected_numbers) - 1, num_ticks, dtype=int)
     ax.set_yticks(tick_indices + 0.5)  # Center ticks in cells
