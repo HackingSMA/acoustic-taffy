@@ -106,7 +106,7 @@ taffy export --output transformation.wav
 | `--input` | `input.wav` | Input audio file |
 | `--sample-rate` | `44100` | Sample rate in Hz |
 | `--normalize` | `-6` | Normalization level in dBFS |
-| `--tail` | `1.0` | Tail duration in seconds |
+| `--tail` | `0.25` | Tail duration in seconds |
 | `--max-delay` | `1.0` | Maximum expected system delay in seconds |
 | `--buffer-size` | `512` | Audio buffer size in samples |
 | `--device` | system default | Audio device index or name |
@@ -120,7 +120,7 @@ taffy export --output transformation.wav
 | `--iterations` | `1000` | Number of iterations to perform |
 | `--sample-rate` | `44100` | Sample rate in Hz |
 | `--normalize` | `-6` | Normalization level in dBFS |
-| `--tail` | `1.0` | Tail duration in seconds (for reverb decay) |
+| `--tail` | `0.25` | Tail duration in seconds (for reverb decay) |
 | `--max-delay` | `1.0` | Maximum expected system delay in seconds |
 | `--buffer-size` | `512` | Audio buffer size in samples |
 | `--device` | system default | Audio device index or name |
@@ -141,6 +141,6 @@ taffy export --output transformation.wav
 
 - All iteration files are 32-bit floating point stereo WAV
 - Files are sequentially numbered: `0.wav`, `1.wav`, `2.wav`, etc.
-- All files have identical length for sample-accurate alignment
+- Each iteration grows by `--tail` seconds (accumulating reverb tails)
 - `params.yaml` stores session parameters and computed values
 - Logs are written to both stdout and `log.txt`

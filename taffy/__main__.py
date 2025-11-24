@@ -71,7 +71,7 @@ def check_conflicting_params(
     parser.add_argument("--iterations", type=int, default=1000)
     parser.add_argument("--sample-rate", type=int, default=44100)
     parser.add_argument("--normalize", type=float, default=-6.0)
-    parser.add_argument("--tail", type=float, default=1.0)
+    parser.add_argument("--tail", type=float, default=0.25)
     parser.add_argument("--max-delay", type=float, default=1.0)
     parser.add_argument("--buffer-size", type=int, default=512)
     parser.add_argument("--device", default=None)
@@ -142,7 +142,7 @@ def parse_args() -> argparse.Namespace:
     setup_parser.add_argument("--input", default="input.wav", help="Input audio file")
     setup_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
     setup_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
-    setup_parser.add_argument("--tail", type=float, default=1.0, help="Tail duration in seconds")
+    setup_parser.add_argument("--tail", type=float, default=0.25, help="Tail duration in seconds")
     setup_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
     setup_parser.add_argument("--buffer-size", type=int, default=512, help="Audio buffer size in samples")
     setup_parser.add_argument("--device", default=None, help="Audio device index or name")
@@ -158,7 +158,7 @@ def parse_args() -> argparse.Namespace:
     capture_parser.add_argument("--iterations", type=int, default=1000, help="Number of iterations to perform")
     capture_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
     capture_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
-    capture_parser.add_argument("--tail", type=float, default=1.0, help="Tail duration in seconds")
+    capture_parser.add_argument("--tail", type=float, default=0.25, help="Tail duration in seconds")
     capture_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
     capture_parser.add_argument("--buffer-size", type=int, default=512, help="Audio buffer size in samples")
     capture_parser.add_argument("--device", default=None, help="Audio device index or name")
@@ -796,9 +796,6 @@ def cmd_capture(args: argparse.Namespace) -> None:
 
         logger.info(f"Original length: {original_length} samples ({original_length / sample_rate:.3f}s)")
 
-    # Calculate target length
-    target_length = original_length + tail_samples
-
     # Handle delay (should always be set by now, but handle edge case)
     if delay is not None:
         logger.info(f"Using saved delay: {delay} samples ({delay / sample_rate:.4f}s)")
@@ -845,9 +842,6 @@ def cmd_capture(args: argparse.Namespace) -> None:
     # Main iteration loop
     logger.info(f"Starting iteration loop: {current_file + 1} to {iterations}")
 
-    # Calculate recording duration (delay is always known at this point)
-    record_duration = delay + original_length + tail_samples
-
     try:
         for iteration in range(current_file + 1, iterations + 1):
             logger.info(f"Iteration {iteration}/{iterations}")
@@ -855,6 +849,9 @@ def cmd_capture(args: argparse.Namespace) -> None:
             # Load the most recent file (already normalized from previous iteration)
             prev_path = os.path.join(output_dir, f"{iteration - 1}.wav")
             audio = load_audio(prev_path, sample_rate, logger)
+
+            # Record duration = delay + length of previous file
+            record_duration = delay + len(audio)
 
             # Play and record
             logger.info(f"  Recording {record_duration} samples ({record_duration / sample_rate:.3f}s)...")
@@ -870,21 +867,16 @@ def cmd_capture(args: argparse.Namespace) -> None:
             # Trim the delay from the beginning
             trimmed = recorded[delay:]
 
-            # Ensure correct length (original_length + tail)
-            if len(trimmed) > target_length:
-                trimmed = trimmed[:target_length]
-            elif len(trimmed) < target_length:
-                # Pad with zeros if needed (shouldn't happen normally)
-                padding = np.zeros((target_length - len(trimmed), 2), dtype=np.float32)
-                trimmed = np.vstack([trimmed, padding])
-                logger.warning(f"  Recording was short, padded with {len(padding)} samples of silence")
+            # Append tail silence
+            tail_silence = np.zeros((tail_samples, 2), dtype=np.float32)
+            output_audio = np.vstack([trimmed, tail_silence])
 
             # Normalize before writing
-            trimmed = normalize_audio(trimmed, normalize_level, logger)
+            output_audio = normalize_audio(output_audio, normalize_level, logger)
 
             # Write the output file
             out_path = os.path.join(output_dir, f"{iteration}.wav")
-            write_wav(out_path, trimmed, sample_rate, logger)
+            write_wav(out_path, output_audio, sample_rate, logger)
 
             logger.info("")
 
