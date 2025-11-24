@@ -34,6 +34,7 @@ taffy list-devices   # List available audio devices
 taffy setup          # Calibrate hardware gain levels
 taffy capture        # Run the main iteration loop
 taffy export         # Concatenate iteration files
+taffy waterfall      # Generate frequency evolution visualization
 ```
 
 ### List Available Audio Devices
@@ -97,6 +98,24 @@ taffy export --order reverse --pause 0.5
 taffy export --output transformation.wav
 ```
 
+### Waterfall Mode
+
+Generate a spectrogram showing how the frequency content evolves across iterations:
+
+```bash
+# Generate waterfall from all iterations
+taffy waterfall
+
+# Use every 5th iteration
+taffy waterfall --skip 5
+
+# Adjust frequency range and dynamic range
+taffy waterfall --min-freq 20 --db-range 60
+
+# Custom output filename
+taffy waterfall --output spectrum.png
+```
+
 ## Command Reference
 
 ### `taffy setup`
@@ -138,6 +157,16 @@ taffy export --output transformation.wav
 | `--order` | `forward` | Order: `forward` or `reverse` |
 | `--pause` | `0.1` | Additional spacing between file starts in seconds |
 | `--skip` | `1` | Use every nth file |
+
+### `taffy waterfall`
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--output-dir` | `output/` | Output directory containing iteration files |
+| `--output` | `waterfall.png` | Output filename for waterfall image |
+| `--skip` | `1` | Use every nth file |
+| `--min-freq` | `10` | Minimum frequency in Hz |
+| `--db-range` | `80` | Dynamic range in dB (from peak) |
 
 ## Output Files
 
