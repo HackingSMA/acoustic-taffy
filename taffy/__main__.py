@@ -1168,7 +1168,7 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
         common_freqs,
         np.arange(len(selected_numbers) + 1),  # iteration edges
         spectra_clamped,
-        shading="flat",
+        shading="nearest",
         cmap="inferno",
         vmin=db_floor,
         vmax=0,
