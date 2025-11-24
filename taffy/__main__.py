@@ -1102,10 +1102,14 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
     logger.info(f"  Frequency range: {min_freq} Hz to {nyquist} Hz")
     logger.info(f"  Dynamic range: {args.db_range} dB")
 
-    # Compute FFT for each file and collect magnitude spectra
-    # We'll store magnitude in dB for each file
+    # Create a common log-spaced frequency grid for interpolation
+    # Use enough bins for good resolution on the log scale
+    num_freq_bins = 2048
+    common_freqs = np.logspace(np.log10(min_freq), np.log10(nyquist), num_freq_bins)
+
+    # Compute FFT for each file and interpolate to common frequency grid
     spectra = []
-    freq_bins = None
+    global_peak = 0.0
 
     for i, file_num in enumerate(selected_numbers):
         file_path = os.path.join(args.output_dir, f"{file_num}.wav")
@@ -1119,20 +1123,22 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
         n_samples = len(audio)
         fft_result = np.fft.rfft(audio)
         magnitude = np.abs(fft_result)
+        freq_bins = np.fft.rfftfreq(n_samples, 1.0 / sample_rate)
 
-        # Store frequency bins (same for all files since we use rfft)
-        if freq_bins is None:
-            freq_bins = np.fft.rfftfreq(n_samples, 1.0 / sample_rate)
+        # Interpolate to common frequency grid
+        magnitude_interp = np.interp(common_freqs, freq_bins, magnitude)
+        spectra.append(magnitude_interp)
 
-        spectra.append(magnitude)
+        # Track global peak
+        peak = np.max(magnitude_interp)
+        if peak > global_peak:
+            global_peak = peak
 
         if (i + 1) % 100 == 0:
             logger.info(f"  Processed {i + 1}/{len(selected_numbers)} files...")
 
     logger.info(f"  Processed {len(selected_numbers)}/{len(selected_numbers)} files...")
 
-    # Find global peak for dB reference
-    global_peak = max(np.max(s) for s in spectra)
     if global_peak == 0:
         logger.error("All files are silent")
         sys.exit(1)
@@ -1148,14 +1154,9 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
     # Stack into 2D array: rows = files (iterations), columns = frequency bins
     spectra_2d = np.array(spectra_db)
 
-    # Filter to frequency range [min_freq, nyquist]
-    freq_mask = (freq_bins >= min_freq) & (freq_bins <= nyquist)
-    freq_bins_filtered = freq_bins[freq_mask]
-    spectra_filtered = spectra_2d[:, freq_mask]
-
     # Clamp to dynamic range
     db_floor = -args.db_range
-    spectra_clamped = np.clip(spectra_filtered, db_floor, 0)
+    spectra_clamped = np.clip(spectra_2d, db_floor, 0)
 
     # Create the waterfall plot
     fig, ax = plt.subplots(figsize=(1920 / 150, 1080 / 150), dpi=150)
@@ -1163,10 +1164,8 @@ def cmd_waterfall(args: argparse.Namespace) -> None:
     # Use pcolormesh for the waterfall display
     # X axis: frequency (log scale)
     # Y axis: iteration number
-    # We need to create mesh coordinates
-    # For pcolormesh, we need bin edges, not centers
     im = ax.pcolormesh(
-        freq_bins_filtered,
+        common_freqs,
         np.arange(len(selected_numbers) + 1),  # iteration edges
         spectra_clamped,
         shading="flat",
