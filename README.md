@@ -81,7 +81,7 @@ Capture sessions are persisted in `params.yaml` in the output directory. This fi
 
 ### Export Mode
 
-After running iterations, create a single audio file that documents the transformation:
+After running iterations, create a single audio file that documents the transformation. Files are placed at intervals of `original_length + pause`, with overlapping tails summed together:
 
 ```bash
 # Export all iterations
@@ -90,7 +90,7 @@ taffy export
 # Export every 10th iteration
 taffy export --skip 10
 
-# Export in reverse order with 0.5s pause between files
+# Export in reverse order with 0.5s spacing between file starts
 taffy export --order reverse --pause 0.5
 
 # Custom output filename
@@ -110,6 +110,7 @@ taffy export --output transformation.wav
 | `--max-delay` | `1.0` | Maximum expected system delay in seconds |
 | `--buffer-size` | `512` | Audio buffer size in samples |
 | `--device` | system default | Audio device index or name |
+| `--channels` | `2` | Number of audio channels |
 
 ### `taffy capture`
 
@@ -124,6 +125,7 @@ taffy export --output transformation.wav
 | `--max-delay` | `1.0` | Maximum expected system delay in seconds |
 | `--buffer-size` | `512` | Audio buffer size in samples |
 | `--device` | system default | Audio device index or name |
+| `--channels` | `2` | Number of audio channels |
 | `--reset` | | Clear output directory before starting |
 | `--debug` | | Enable debug mode (writes diagnostic files) |
 
@@ -134,12 +136,12 @@ taffy export --output transformation.wav
 | `--output-dir` | `output/` | Output directory containing iteration files |
 | `--output` | `export.wav` | Output filename for concatenated audio |
 | `--order` | `forward` | Order: `forward` or `reverse` |
-| `--pause` | `0.1` | Silence between files in seconds |
+| `--pause` | `0.1` | Additional spacing between file starts in seconds |
 | `--skip` | `1` | Use every nth file |
 
 ## Output Files
 
-- All iteration files are 32-bit floating point stereo WAV
+- All iteration files are 32-bit floating point WAV (channel count set by `--channels`)
 - Files are sequentially numbered: `0.wav`, `1.wav`, `2.wav`, etc.
 - Each iteration grows by `--tail` seconds (accumulating reverb tails)
 - `params.yaml` stores session parameters and computed values

@@ -27,6 +27,7 @@ CAPTURE_PARAMS = [
     "output_dir",
     "iterations",
     "sample_rate",
+    "channels",
     "normalize",
     "tail",
     "max_delay",
@@ -70,6 +71,7 @@ def check_conflicting_params(
     parser.add_argument("--output-dir", default="output/")
     parser.add_argument("--iterations", type=int, default=1000)
     parser.add_argument("--sample-rate", type=int, default=44100)
+    parser.add_argument("--channels", type=int, default=2)
     parser.add_argument("--normalize", type=float, default=-6.0)
     parser.add_argument("--tail", type=float, default=0.25)
     parser.add_argument("--max-delay", type=float, default=1.0)
@@ -141,6 +143,7 @@ def parse_args() -> argparse.Namespace:
     )
     setup_parser.add_argument("--input", default="input.wav", help="Input audio file")
     setup_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
+    setup_parser.add_argument("--channels", type=int, default=2, help="Number of audio channels")
     setup_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
     setup_parser.add_argument("--tail", type=float, default=0.25, help="Tail duration in seconds")
     setup_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
@@ -157,6 +160,7 @@ def parse_args() -> argparse.Namespace:
     capture_parser.add_argument("--output-dir", default="output/", help="Output directory")
     capture_parser.add_argument("--iterations", type=int, default=1000, help="Number of iterations to perform")
     capture_parser.add_argument("--sample-rate", type=int, default=44100, help="Sample rate in Hz")
+    capture_parser.add_argument("--channels", type=int, default=2, help="Number of audio channels")
     capture_parser.add_argument("--normalize", type=float, default=-6.0, help="Normalization level in dBFS")
     capture_parser.add_argument("--tail", type=float, default=0.25, help="Tail duration in seconds")
     capture_parser.add_argument("--max-delay", type=float, default=1.0, help="Maximum expected system delay in seconds")
@@ -316,28 +320,42 @@ def validate_device(device_index: Optional[int], sample_rate: int, logger: loggi
         )
 
 
-def load_audio(filepath: str, target_sample_rate: int, logger: logging.Logger) -> np.ndarray:
+def load_audio(
+    filepath: str,
+    target_sample_rate: int,
+    target_channels: int,
+    logger: logging.Logger,
+) -> np.ndarray:
     """
-    Load an audio file and convert to 32-bit float stereo at the target sample rate.
+    Load an audio file and convert to 32-bit float at the target sample rate and channel count.
 
-    Returns a numpy array of shape (samples, 2) with dtype float32.
+    Returns a numpy array of shape (samples, channels) with dtype float32.
+    Errors if the input file has fewer channels than requested.
     """
     logger.info(f"Loading audio file: {filepath}")
 
     # Read the file
     data, sample_rate = sf.read(filepath, dtype="float32")
 
-    logger.info(f"  Original: {sample_rate} Hz, {data.shape}")
-
-    # Convert mono to stereo
+    # Handle mono files (1D array)
     if data.ndim == 1:
-        data = np.column_stack((data, data))
-        logger.info("  Converted mono to stereo")
+        file_channels = 1
+        data = data.reshape(-1, 1)
+    else:
+        file_channels = data.shape[1]
 
-    # If more than 2 channels, take first two
-    if data.ndim == 2 and data.shape[1] > 2:
-        data = data[:, :2]
-        logger.info("  Reduced to stereo (first 2 channels)")
+    logger.info(f"  Original: {sample_rate} Hz, {file_channels} channels, {len(data)} samples")
+
+    # Check channel count
+    if file_channels < target_channels:
+        raise ValueError(
+            f"Input file has {file_channels} channel(s) but {target_channels} required"
+        )
+
+    # Truncate to target channels if needed
+    if file_channels > target_channels:
+        data = data[:, :target_channels]
+        logger.info(f"  Reduced to {target_channels} channels")
 
     # Resample if needed
     if sample_rate != target_sample_rate:
@@ -491,6 +509,7 @@ def play_and_record(
     audio: np.ndarray,
     record_duration_samples: int,
     sample_rate: int,
+    channels: int,
     buffer_size: int,
     device_index: Optional[int],
     logger: logging.Logger,
@@ -499,23 +518,24 @@ def play_and_record(
     Play audio while simultaneously recording.
 
     Args:
-        audio: Audio to play (samples, 2)
+        audio: Audio to play (samples, channels)
         record_duration_samples: Number of samples to record
         sample_rate: Sample rate in Hz
+        channels: Number of audio channels
         buffer_size: Buffer size in samples
         device_index: Audio device index or None for default
         logger: Logger instance
 
     Returns:
-        Recorded audio as numpy array (samples, 2)
+        Recorded audio as numpy array (samples, channels)
     """
     # Prepare output buffer (pad with zeros if recording is longer than playback)
     output_samples = max(len(audio), record_duration_samples)
-    output_buffer = np.zeros((output_samples, 2), dtype=np.float32)
+    output_buffer = np.zeros((output_samples, channels), dtype=np.float32)
     output_buffer[: len(audio)] = audio
 
     # Prepare input buffer
-    recorded = np.zeros((record_duration_samples, 2), dtype=np.float32)
+    recorded = np.zeros((record_duration_samples, channels), dtype=np.float32)
 
     # Track position for callback
     state = {"play_pos": 0, "rec_pos": 0}
@@ -542,7 +562,7 @@ def play_and_record(
         samplerate=sample_rate,
         blocksize=buffer_size,
         device=device_index,
-        channels=2,
+        channels=channels,
         dtype="float32",
         callback=callback,
     ):
@@ -573,7 +593,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
         logger.error(f"Input file not found: {args.input}")
         sys.exit(1)
 
-    audio = load_audio(args.input, args.sample_rate, logger)
+    audio = load_audio(args.input, args.sample_rate, args.channels, logger)
     input_length = len(audio)
 
     # Normalize the input audio (same as capture mode)
@@ -601,6 +621,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
                 audio,
                 record_duration,
                 args.sample_rate,
+                args.channels,
                 args.buffer_size,
                 device_index,
                 logger,
@@ -704,6 +725,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
     output_dir = params["output_dir"]
     iterations = params["iterations"]
     sample_rate = params["sample_rate"]
+    channels = params["channels"]
     normalize_level = params["normalize"]
     tail = params["tail"]
     max_delay = params["max_delay"]
@@ -733,7 +755,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             logger.error(f"Input file not found: {input_file}")
             sys.exit(1)
 
-        audio = load_audio(input_file, sample_rate, logger)
+        audio = load_audio(input_file, sample_rate, channels, logger)
         original_length = len(audio)
         logger.info(f"Original length: {original_length} samples ({original_length / sample_rate:.3f}s)")
 
@@ -741,7 +763,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
         audio = normalize_audio(audio, normalize_level, logger)
 
         # Append tail silence so 0.wav has same length as other files
-        tail_silence = np.zeros((tail_samples, 2), dtype=np.float32)
+        tail_silence = np.zeros((tail_samples, channels), dtype=np.float32)
         audio = np.vstack([audio, tail_silence])
         logger.info(f"  Added {tail_samples} samples ({tail}s) tail silence")
 
@@ -761,6 +783,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             audio,
             test_record_duration,
             sample_rate,
+            channels,
             buffer_size,
             device_index,
             logger,
@@ -810,6 +833,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             zero_audio,
             test_record_duration,
             sample_rate,
+            channels,
             buffer_size,
             device_index,
             logger,
@@ -848,7 +872,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
 
             # Load the most recent file (already normalized from previous iteration)
             prev_path = os.path.join(output_dir, f"{iteration - 1}.wav")
-            audio = load_audio(prev_path, sample_rate, logger)
+            audio = load_audio(prev_path, sample_rate, channels, logger)
 
             # Record duration = delay + length of previous file
             record_duration = delay + len(audio)
@@ -859,6 +883,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
                 audio,
                 record_duration,
                 sample_rate,
+                channels,
                 buffer_size,
                 device_index,
                 logger,
@@ -868,7 +893,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             trimmed = recorded[delay:]
 
             # Append tail silence
-            tail_silence = np.zeros((tail_samples, 2), dtype=np.float32)
+            tail_silence = np.zeros((tail_samples, channels), dtype=np.float32)
             output_audio = np.vstack([trimmed, tail_silence])
 
             # Normalize before writing
@@ -893,7 +918,7 @@ def cmd_export(args: argparse.Namespace) -> None:
     logger.info("=" * 60)
     logger.info("Acoustic Taffy - Export Mode")
 
-    # Load params.yaml to get original_length
+    # Load params.yaml to get original_length and channels
     params = load_params(args.output_dir)
     if params is None:
         logger.error(f"{PARAMS_FILENAME} not found in output directory")
@@ -903,6 +928,8 @@ def cmd_export(args: argparse.Namespace) -> None:
     if original_length is None:
         logger.error(f"original_length not found in {PARAMS_FILENAME}")
         sys.exit(1)
+
+    channels = params.get("channels", 2)  # Default to 2 for backwards compatibility
 
     # Find existing files
     existing_files = find_wav_files(args.output_dir)
@@ -950,7 +977,7 @@ def cmd_export(args: argparse.Namespace) -> None:
     last_path = os.path.join(args.output_dir, f"{selected_numbers[-1]}.wav")
     last_audio, _ = sf.read(last_path, dtype="float32")
     if last_audio.ndim == 1:
-        last_audio = np.column_stack((last_audio, last_audio))
+        last_audio = last_audio.reshape(-1, 1)
 
     # Total length: (num_files - 1) * step + len(last_file)
     num_files = len(selected_numbers)
@@ -959,14 +986,14 @@ def cmd_export(args: argparse.Namespace) -> None:
     logger.info(f"  Output length: {total_length} samples ({total_length / file_sample_rate:.2f}s)")
 
     # Create output buffer
-    output_audio = np.zeros((total_length, 2), dtype=np.float32)
+    output_audio = np.zeros((total_length, channels), dtype=np.float32)
 
     # Add each file at its position with overlap-add
     for i, file_num in enumerate(selected_numbers):
         file_path = os.path.join(args.output_dir, f"{file_num}.wav")
         audio, _ = sf.read(file_path, dtype="float32")
         if audio.ndim == 1:
-            audio = np.column_stack((audio, audio))
+            audio = audio.reshape(-1, 1)
 
         # Calculate start position for this file
         start_pos = i * step
