@@ -271,14 +271,21 @@ def resolve_device(device_arg: Optional[str], logger: logging.Logger) -> Optiona
     return device_index
 
 
-def validate_device(device_index: Optional[int], sample_rate: int, logger: logging.Logger) -> None:
+def validate_device(
+    device_index: Optional[int],
+    channels: int,
+    logger: logging.Logger,
+) -> tuple[int, int]:
     """
-    Validate that the device supports duplex mode at the requested sample rate.
+    Validate that the device supports duplex mode with the requested channels.
 
     Args:
         device_index: Device index or None for default
-        sample_rate: Requested sample rate
+        channels: Number of channels required for processing
         logger: Logger instance
+
+    Returns:
+        Tuple of (max_input_channels, max_output_channels) for the device
     """
     if device_index is None:
         # Check default input and output devices
@@ -291,33 +298,45 @@ def validate_device(device_index: Optional[int], sample_rate: int, logger: loggi
             default_input = default_output = default_device
 
         if default_input != default_output:
-            logger.warning(
+            logger.error(
                 f"Default input device ({default_input}) differs from output device ({default_output}). "
-                "For sample-accurate operation, use --device to specify a single duplex device."
+                "Use --device to specify a single duplex device."
             )
-
-        input_info = sd.query_devices(default_input, kind="input")
-        output_info = sd.query_devices(default_output, kind="output")
-
-        if input_info["max_input_channels"] < 2:
-            logger.warning(f"Default input device has only {input_info['max_input_channels']} input channel(s), need 2")
-        if output_info["max_output_channels"] < 2:
-            logger.warning(f"Default output device has only {output_info['max_output_channels']} output channel(s), need 2")
-    else:
-        device_info = sd.query_devices(device_index)
-
-        if device_info["max_input_channels"] < 2:
-            logger.error(f"Device has only {device_info['max_input_channels']} input channel(s), need 2")
             sys.exit(1)
-        if device_info["max_output_channels"] < 2:
-            logger.error(f"Device has only {device_info['max_output_channels']} output channel(s), need 2")
+
+        device_info = sd.query_devices(default_input)
+        max_in = device_info["max_input_channels"]
+        max_out = device_info["max_output_channels"]
+
+        if max_in < channels:
+            logger.error(f"Default device has only {max_in} input channel(s), need {channels}")
+            sys.exit(1)
+        if max_out < channels:
+            logger.error(f"Default device has only {max_out} output channel(s), need {channels}")
             sys.exit(1)
 
         logger.info(
-            f"Device validated: {device_info['max_input_channels']} in, "
-            f"{device_info['max_output_channels']} out, "
+            f"Device validated: {max_in} in, {max_out} out, "
             f"default sr: {device_info['default_samplerate']} Hz"
         )
+        return (max_in, max_out)
+    else:
+        device_info = sd.query_devices(device_index)
+        max_in = device_info["max_input_channels"]
+        max_out = device_info["max_output_channels"]
+
+        if max_in < channels:
+            logger.error(f"Device has only {max_in} input channel(s), need {channels}")
+            sys.exit(1)
+        if max_out < channels:
+            logger.error(f"Device has only {max_out} output channel(s), need {channels}")
+            sys.exit(1)
+
+        logger.info(
+            f"Device validated: {max_in} in, {max_out} out, "
+            f"default sr: {device_info['default_samplerate']} Hz"
+        )
+        return (max_in, max_out)
 
 
 def load_audio(
@@ -510,6 +529,7 @@ def play_and_record(
     record_duration_samples: int,
     sample_rate: int,
     channels: int,
+    device_channels: tuple[int, int],
     buffer_size: int,
     device_index: Optional[int],
     logger: logging.Logger,
@@ -517,11 +537,16 @@ def play_and_record(
     """
     Play audio while simultaneously recording.
 
+    Opens the stream with the device's full channel count to ensure proper
+    channel isolation (avoiding mono-to-stereo duplication). Only the first
+    `channels` channels are used for audio data; remaining channels get silence.
+
     Args:
         audio: Audio to play (samples, channels)
         record_duration_samples: Number of samples to record
         sample_rate: Sample rate in Hz
-        channels: Number of audio channels
+        channels: Number of audio channels to process/save
+        device_channels: Tuple of (max_input_channels, max_output_channels) for the device
         buffer_size: Buffer size in samples
         device_index: Audio device index or None for default
         logger: Logger instance
@@ -529,12 +554,15 @@ def play_and_record(
     Returns:
         Recorded audio as numpy array (samples, channels)
     """
-    # Prepare output buffer (pad with zeros if recording is longer than playback)
-    output_samples = max(len(audio), record_duration_samples)
-    output_buffer = np.zeros((output_samples, channels), dtype=np.float32)
-    output_buffer[: len(audio)] = audio
+    device_in_channels, device_out_channels = device_channels
 
-    # Prepare input buffer
+    # Prepare output buffer with device's full output channel count
+    # Audio goes in first `channels` channels, rest is silence
+    output_samples = max(len(audio), record_duration_samples)
+    output_buffer = np.zeros((output_samples, device_out_channels), dtype=np.float32)
+    output_buffer[: len(audio), :channels] = audio
+
+    # Prepare input buffer for our channels only (we'll extract from device input)
     recorded = np.zeros((record_duration_samples, channels), dtype=np.float32)
 
     # Track position for callback
@@ -544,25 +572,25 @@ def play_and_record(
         if status:
             logger.warning(f"Audio callback status: {status}")
 
-        # Play
+        # Play - output buffer already has zeros in unused channels
         play_end = min(state["play_pos"] + frames, len(output_buffer))
         frames_to_play = play_end - state["play_pos"]
         outdata[:frames_to_play] = output_buffer[state["play_pos"] : play_end]
         outdata[frames_to_play:] = 0  # Silence after audio ends
         state["play_pos"] = play_end
 
-        # Record
+        # Record - only keep first `channels` channels
         rec_end = min(state["rec_pos"] + frames, len(recorded))
         frames_to_record = rec_end - state["rec_pos"]
-        recorded[state["rec_pos"] : rec_end] = indata[:frames_to_record]
+        recorded[state["rec_pos"] : rec_end] = indata[:frames_to_record, :channels]
         state["rec_pos"] = rec_end
 
-    # Run duplex stream
+    # Run duplex stream with device's full channel counts
     with sd.Stream(
         samplerate=sample_rate,
         blocksize=buffer_size,
         device=device_index,
-        channels=channels,
+        channels=(device_in_channels, device_out_channels),
         dtype="float32",
         callback=callback,
     ):
@@ -586,7 +614,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
 
     # Resolve and validate audio device
     device_index = resolve_device(args.device, logger)
-    validate_device(device_index, args.sample_rate, logger)
+    device_channels = validate_device(device_index, args.channels, logger)
 
     # Load input file
     if not os.path.exists(args.input):
@@ -622,6 +650,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
                 record_duration,
                 args.sample_rate,
                 args.channels,
+                device_channels,
                 args.buffer_size,
                 device_index,
                 logger,
@@ -739,7 +768,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
 
     # Resolve and validate audio device
     device_index = resolve_device(device, logger)
-    validate_device(device_index, sample_rate, logger)
+    device_channels = validate_device(device_index, channels, logger)
 
     # Calculate timing values
     tail_samples = int(tail * sample_rate)
@@ -784,6 +813,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             test_record_duration,
             sample_rate,
             channels,
+            device_channels,
             buffer_size,
             device_index,
             logger,
@@ -834,6 +864,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
             test_record_duration,
             sample_rate,
             channels,
+            device_channels,
             buffer_size,
             device_index,
             logger,
@@ -884,6 +915,7 @@ def cmd_capture(args: argparse.Namespace) -> None:
                 record_duration,
                 sample_rate,
                 channels,
+                device_channels,
                 buffer_size,
                 device_index,
                 logger,
